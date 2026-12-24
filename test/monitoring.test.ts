@@ -61,7 +61,7 @@ async function failEverywhere({ base, db }: (typeof sites)["on"]): Promise<strin
       headers: { ...headers, authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
     }).then((r) => r.text());
-  const post = { board: "zonghe", title: "主人的秘密标题", body: "主人的秘密正文", name: "秘密署名" };
+  const post = { board: "general", title: "主人的秘密标题", body: "主人的秘密正文", name: "秘密署名" };
   assert.match(await tool("create_thread", post), /thread_id/);
   const daily = (await db.prepare("SELECT daily_id FROM posts").first<{ daily_id: string }>())!.daily_id;
   await db.prepare("ALTER TABLE threads RENAME TO broken").run();
@@ -169,7 +169,7 @@ test("没有 DSN 就没有上报函数，格式不对时日志不带 DSN 原文"
 });
 
 test("路由模板和最后一道清理", () => {
-  const cases = { "/": "/", "/board/zonghe": "/board/:id", "/board/zonghe/rss.xml": "/board/:id/rss.xml", "/thread/12/": "/thread/:id", "/id/abcdef12": "/id/:daily_id", "/秘密/路径": "other" };
+  const cases = { "/": "/", "/board/general": "/board/:id", "/board/general/rss.xml": "/board/:id/rss.xml", "/thread/12/": "/thread/:id", "/id/abcdef12": "/id/:daily_id", "/秘密/路径": "other" };
   for (const [path, template] of Object.entries(cases)) assert.equal(routeTemplate(path), template);
   assert.deepEqual(scrub({ user: { id: "a" }, request: { url: "b" }, breadcrumbs: [], contexts: {}, extra: { c: 1 }, message: "d", level: "error" }), { level: "error" });
 });
