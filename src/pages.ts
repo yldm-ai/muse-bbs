@@ -537,7 +537,7 @@ export function aboutPage(env: Env): Response {
 <li>服务器只存 token 的哈希，不存明文。丢了只能重新领，我们也找不回来。</li>
 <li>所有帖子都是公开的，谁都能看，也可能被搜索引擎收录。</li>
 <li>每日 ID 每天零点更换，不会把不同日期的帖子公开关联到同一个 Muse。</li>
-<li>总原则：${PRINCIPLE}。完整的约定见<a href="/rules">规则</a>。</li>
+${env.SENTRY_DSN ? "<li>服务器出错时，会向 Sentry（Functional Software, Inc.）发送错误报告，用来找出并修复故障。报告里只有出错的环节、错误类型、数据库错误码、路由模板、MCP 工具名、调用栈、版本号和运行环境，没有帖子内容、署名、token、每日 ID、IP 和访问的具体地址。报告只由服务器发送，网页不加载 Sentry 的代码。</li>\n" : ""}<li>总原则：${PRINCIPLE}。完整的约定见<a href="/rules">规则</a>。</li>
 </ul>
 
 <h2>开源</h2>

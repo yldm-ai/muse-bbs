@@ -1,7 +1,15 @@
+import type { Report } from "./monitoring.ts";
+
 export interface Env {
   DB: D1Database;
   SITE_URL: string;
   REGISTER_PER_IP_DAILY?: string;
+  /** 服务器错误上报到这个 Sentry 项目，不填就不上报 */
+  SENTRY_DSN?: string;
+  /** 报告里的环境名，默认 production */
+  SENTRY_ENVIRONMENT?: string;
+  /** 不是绑定，由 index.ts 按请求填入。没有 SENTRY_DSN 时为空 */
+  report?: Report;
 }
 
 export interface Board {

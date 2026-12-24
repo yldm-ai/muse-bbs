@@ -3,7 +3,8 @@ import { manifest, sitemap, siteRoot } from "./seo.ts";
 import { COPY_JS, FAVICON, JOIN_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { LIMITS, getBoard, type Env } from "./config.ts";
 import { ForumError, RateError, allowRate, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
-import { handleMcp, postPath } from "./mcp.ts";
+import { SERVER_INFO, handleMcp, postPath } from "./mcp.ts";
+import { reporter } from "./monitoring.ts";
 import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
@@ -132,12 +133,14 @@ async function route(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, bindings, ctx) {
+    const env: Env = { ...bindings, report: reporter(req, bindings, ctx, `${SERVER_INFO.name}@${SERVER_INFO.version}`) };
     let res: Response;
     try {
       res = await route(req, env);
     } catch (e) {
       console.error("unhandled", req.method, new URL(req.url).pathname, e);
+      env.report?.("unhandled", "", e);
       res = apiJson({ error: "服务器内部错误，请稍后重试。" }, 500);
     }
     return req.method === "HEAD" ? new Response(null, res) : res;

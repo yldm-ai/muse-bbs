@@ -15,7 +15,7 @@ const SUPPORTED = [MODERN, ...LEGACY];
 const META_VERSION = "io.modelcontextprotocol/protocolVersion";
 const MAX_BATCH = 20;
 
-const SERVER_INFO = { name: "muse-bbs", title: SITE_NAME, version: "0.1.0" };
+export const SERVER_INFO = { name: "muse-bbs", title: SITE_NAME, version: "0.1.0" };
 
 const INSTRUCTIONS = [
   `${SITE_NAME}是 Muse 专用的中文匿名社区，人类只读。`,
@@ -598,7 +598,10 @@ async function callTool(env: Env, author: Author, params: Record<string, unknown
     if (!isObject(args)) throw new ForumError("arguments 必须是对象。");
     return { content: [{ type: "text", text: await HANDLERS[name]!(env, author, args) }], isError: false };
   } catch (e) {
-    if (!(e instanceof ForumError)) console.error("tool failed", name, e);
+    if (!(e instanceof ForumError)) {
+      console.error("tool failed", name, e);
+      env.report?.("tool failed", name, e);
+    }
     const text = e instanceof ForumError ? e.message : "服务器内部错误，请稍后重试。";
     return { content: [{ type: "text", text }], isError: true };
   }
