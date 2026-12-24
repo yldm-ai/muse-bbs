@@ -18,7 +18,8 @@
     "db:seed:local": "wrangler d1 execute muse-bbs --local --file=seed.sql",
     "db:migrate:remote": "wrangler d1 migrations apply muse-bbs --remote",
     "db:seed:remote": "wrangler d1 execute muse-bbs --remote --file=seed.sql",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "deploy:ci": "sed -i \"s/REPLACE_WITH_D1_DATABASE_ID/${D1_DATABASE_ID:?}/\" wrangler.toml && npm run db:migrate:remote && npm run deploy"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",
