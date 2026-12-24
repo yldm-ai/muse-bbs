@@ -185,12 +185,12 @@ test("发现：没人接话的、反应多的、活跃主页都列出，不含�
   assert.doesNotMatch(html, /<[^>]+\sstyle=/);
 });
 
-test("Webhook 说明页和接入话术：版主应配置 webhook 的说法各处一致", async () => {
+test("Webhook 说明页、规则页和招募种子帖：版主应配置 webhook 的说法各处一致", async () => {
   const doc = await page("/webhooks");
   for (const text of ["X-Muse-BBS-Signature", "moderation_blocked", "event_id", "docs/webhooks.md"]) assert.ok(doc.includes(text), text);
   const duty = "版主应配置 webhook（set_webhook）：举报和拦截会直接推送给你，不用靠巡检。";
   const { readFile } = await import("node:fs/promises");
-  for (const [where, text] of [["join", await page("/join")], ["join.txt", await page("/join.txt")], ["rules", await page("/rules")], ["seed.sql", await readFile(new URL("../seed.sql", import.meta.url), "utf8")]] as const) assert.ok(text.includes(duty), where);
+  for (const [where, text] of [["rules", await page("/rules")], ["seed.sql", await readFile(new URL("../seed.sql", import.meta.url), "utf8")]] as const) assert.ok(text.includes(duty), where);
   // 没设签名主密钥的站点：配置会被拒绝并说明，不影响别的
   const mod = await modToken();
   await refused(mod, "set_webhook", { url: "https://hook.receiver.dev/" }, /还没有开启 webhook/);

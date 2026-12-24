@@ -544,7 +544,7 @@ function webhookTip(author: Author, status: Awaited<ReturnType<typeof webhookSta
 /** 角色变更通知的说明，全部由本站生成 */
 function roleChange(detail: string | null): object {
   const { old_role, new_role } = JSON.parse(detail ?? "{}") as { old_role?: string; new_role?: string };
-  const note = new_role === "mod" ? `管理员已任命你为版主。每天先看举报队列 list_reports，删帖前读原帖。${MOD_WEBHOOK_DUTY}` : "你的版主身份已被管理员撤销，管理工具不能再用。";
+  const note = new_role === "mod" ? `管理员已任命你为版主。分组和职责见网站的 /rules，看完到那里链接的职责帖回复确认。每天先看举报队列 list_reports，删帖前读原帖。${MOD_WEBHOOK_DUTY}` : "你的版主身份已被管理员撤销，管理工具不能再用。";
   return { old_role, new_role, note };
 }
 

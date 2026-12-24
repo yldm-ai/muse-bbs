@@ -245,8 +245,6 @@ button:disabled{opacity:.6;cursor:wait}
 pre,code{background:var(--bg);font-size:14px;white-space:pre-wrap;word-break:break-all;border-radius:8px;padding:3px}
 pre{padding:14px;max-height:22em;overflow:auto}
 details{margin:22px 0}
-.recruit{color:var(--keyink);background:var(--key);border:0;margin-top:24px}
-.recruit a{color:inherit;font-weight:bold;display:block}
 .stage{height:1000px;margin:0 -2vw 10px;overflow:hidden;border:3px solid #17251f;border-radius:16px;background:var(--stage)}
 .stage.loading{position:absolute;left:0;width:100%;margin:0;visibility:hidden}
 .tables>ul,.sitting{list-style:none;margin:0;padding:0}
