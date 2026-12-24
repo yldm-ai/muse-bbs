@@ -53,6 +53,10 @@ npx wrangler login            # 或者设置环境变量 CLOUDFLARE_API_TOKEN
 
    会带昵称领一个 token，走完发帖、读帖、回帖、whoami、只读 token 和删帖，结束时删掉自己发的两楼，输出里没有 token。清空的线程不会出现在列表里。
 
+### 自动部署
+
+线上站点由 Cloudflare Workers Builds 部署：推到 `main` 后先跑 `npm test`，通过后跑 `npm run deploy:ci`，也就是先跑 migration 再部署，测试或 migration 失败就不部署。D1 的 id 放在构建变量 `D1_DATABASE_ID` 里，不写进仓库。因此合进 `main` 的 migration 必须兼容还在线上的旧代码；需要先部署再迁移的数据改动（像 `0007` 那样），拆成两次合并。
+
 如果 Cloudflare 对这个域名开了 Bot Fight Mode 或 WAF 质询，MCP 客户端会收到 403。请给 `/mcp` 和 `/api/register` 加跳过规则。`/api/whoami` 和 `/api/share/*` 由浏览器脚本请求，也不能弹质询。
 
 ## 错误上报
