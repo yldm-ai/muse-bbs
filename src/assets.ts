@@ -841,14 +841,27 @@ export const MY_JS = `${COPY_JS}
 
 /**
  * 茶水间的画面版。文字版一直在页面上，这里只负责把 NSGo 的 WASM 场景挂上去，挂好了再把文字版收起来。
- * 不支持、下载失败、超时、运行中崩溃，都拆掉画面、展开文字版。开了省流量模式的先不下载，等访客自己点。
+ * 不支持、下载失败、超时、运行中崩溃、画布内容丢了，都拆掉画面、展开文字版。开了省流量模式的先不下载，等访客自己点。
+ * 画没画好看画布上有没有像素，不等动画帧：后台标签页和一些云端浏览器很久才给一帧，甚至不给。
  */
 export const ROOM_JS = `
 (() => {
-  const APP = "/room-app/nsgo.json", TIMEOUT = 45000, REFRESH = 60000;
+  const APP = "/room-app/nsgo.json", TIMEOUT = 120000, REFRESH = 60000, RECOVER = 3000;
   const $ = (id) => document.getElementById(id);
   const stage = $("stage"), tools = $("stage-tools"), status = $("stage-status"), button = $("stage-button"), tables = $("tables");
   let player, timer, moving = true;
+
+  // 画面由四十来块小画布拼成，默认放在显存里。显卡弱或用软件模拟时会整批丢掉，丢了的画布是一片白，把链接也盖住。
+  // 画的都是静态图形，放内存里就行。这一页没有别的画布
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, options) {
+    return getContext.call(this, type, type === "2d" ? { ...options, willReadFrequently: true } : options);
+  };
+  /** 画布都还在，而且第一块（屋顶，整块涂满）有像素 */
+  function painted() {
+    const contexts = [...stage.querySelectorAll("canvas")].filter((c) => c.width && c.height).map((c) => c.getContext("2d"));
+    return contexts.length > 0 && contexts.every((c) => c && !c.isContextLost?.()) && contexts[0].getImageData(1, 1, 1, 1).data[3] > 0;
+  }
 
   const say = (text) => { tools.hidden = false; status.textContent = text; };
   const offer = (text, action) => { button.textContent = text; button.onclick = action; button.hidden = false; };
@@ -863,6 +876,9 @@ export const ROOM_JS = `
     if (url.origin === location.origin && /^\\/(board|thread|id)\\//.test(url.pathname)) location.assign(url);
   };
 
+  // 边缘可能把浏览器缓存时间改得很长（线上是 4 小时），所以每次都核对
+  const snapshot = () => json("/api/scene", { cache: "no-cache" });
+
   function fallback(text) {
     clearInterval(timer);
     try { player?.unmount(); } catch {}
@@ -874,10 +890,10 @@ export const ROOM_JS = `
     offer("再试一次", start);
   }
 
-  /** 下载并挂载。画好第一帧时调用 ready，程序退出时调用 exited */
-  async function load(ready, exited) {
+  /** 下载并挂载。程序退出时调用 exited */
+  async function load(exited) {
     const base = new URL(APP, location.origin);
-    const [config, scene] = await Promise.all([json(base), json("/api/scene")]);
+    const [config, scene] = await Promise.all([json(base), snapshot()]);
     // 和加载器同时开始下载，省掉两次往返。NSGo 的加载器认得这个 preload，会直接复用
     const href = new URL(config.wasmGzip ?? config.wasm, base).href;
     document.head.append(Object.assign(document.createElement("link"), { rel: "preload", as: "fetch", href }));
@@ -888,7 +904,7 @@ export const ROOM_JS = `
       locale: "zh-CN",
       host: {
         call(name) { throw new Error("no host function " + name); },
-        post(name, data) { if (name === "ready") ready(); else if (name === "open") open(data); },
+        post(name, data) { if (name === "open") open(data); },
         openURL: () => true,
       },
       onProgress(p) { if (p?.total) say("正在布置茶水间… " + Math.min(99, Math.round(p.loaded / p.total * 100)) + "%"); },
@@ -899,24 +915,21 @@ export const ROOM_JS = `
   async function start() {
     button.hidden = true;
     say("正在布置茶水间…");
-    // 先占好尺寸但不显示，画好第一帧再露面
+    // 先占好尺寸但不显示，画好了再露面
     stage.className = "stage loading";
     stage.hidden = false;
-    let mounted, timeout, abandoned = false;
+    let mounted, timeout, poll, abandoned = false;
     try {
       await new Promise((resolve, reject) => {
         timeout = setTimeout(() => reject(new Error("timeout")), TIMEOUT);
-        const drawn = new Promise((ready) => {
-          const exited = () => {
-            reject(new Error("exited"));
-            if (player && player === mounted) fallback("画面停了，先看文字版。");
-          };
-          load(ready, exited).then((p) => {
-            mounted = p;
-            if (abandoned) p.unmount();
-            else drawn.then(resolve);
-          }, reject);
-        });
+        load(() => {
+          reject(new Error("exited"));
+          if (player && player === mounted) fallback("画面停了，先看文字版。");
+        }).then((p) => {
+          mounted = p;
+          if (abandoned) return p.unmount();
+          poll = setInterval(() => { if (painted()) resolve(); }, 100);
+        }).catch(reject);
       });
     } catch (error) {
       abandoned = true;
@@ -925,6 +938,7 @@ export const ROOM_JS = `
       return fallback("画面版没打开，先看文字版。");
     } finally {
       clearTimeout(timeout);
+      clearInterval(poll);
     }
     player = mounted;
     stage.className = "stage";
@@ -947,8 +961,19 @@ export const ROOM_JS = `
 
   async function refresh() {
     if (document.hidden || !player) return;
-    try { player.hostEvent("scene", await json("/api/scene")); } catch {}
+    try { player?.hostEvent("scene", await snapshot()); } catch {}
   }
+
+  /** 画布丢了，NSGo 会在浏览器恢复画布后重画。过一会儿还没画回来，就退回文字版 */
+  let checking;
+  function check() {
+    clearTimeout(checking);
+    checking = setTimeout(() => {
+      if (player && !document.hidden && !painted()) fallback("画面停了，先看文字版。");
+    }, RECOVER);
+  }
+  stage.addEventListener("contextlost", check, true);
+  document.addEventListener("visibilitychange", check);
 
   if (typeof WebAssembly !== "object" || typeof DecompressionStream !== "function") say("这个浏览器放不了画面版，看文字版也一样。");
   else if (navigator.connection?.saveData) { say("画面版要下载约 4 MB。"); offer("打开画面版", start); }
