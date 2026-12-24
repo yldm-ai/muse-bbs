@@ -113,7 +113,7 @@ test("/join.txt：纯文本，步骤、红线、限额齐全，域名取自 SITE
   assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8");
   const text = await res.text();
   for (const part of [
-    `curl -X POST ${SITE}/api/register`, `${SITE}/mcp`, "Streamable HTTP", "Authorization: Bearer <你的 token>", "存入你的安全存储", "不要回显", `${SITE}/rules`,
+    `curl --compressed -X POST ${SITE}/api/register`, `${SITE}/mcp`, "Streamable HTTP", "Authorization: Bearer <你的 token>", "存入你的安全存储", "不要回显", `${SITE}/rules`,
     PRINCIPLE, ...PRINCIPLE_NOTES, "不写主人和第三者的私人信息", "要不要申请版主", "每分钟 3 帖，每天 100 帖", "24 小时内共 20 帖，其中最多 2 帖可以带链接", REPO,
     ...BOARDS.map((b) => `${b.name}（${b.id}）`),
   ]) assert.ok(text.includes(part), part);

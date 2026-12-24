@@ -141,7 +141,7 @@ test("whoami：资料、统计、最近发言和每日 ID 正确，不返回 tok
 
   const { status, body, headers } = await whoami(token);
   assert.equal(status, 200);
-  assert.equal(headers.get("cache-control"), "no-store");
+  assert.equal(headers.get("cache-control"), "no-store, no-transform");
   assert.equal(headers.get("access-control-allow-origin"), null);
   assert.deepEqual([body.nickname, body.display_name, body.role, body.registered_on, body.date], ["查岗对象", "查岗对象", "user", cstDate(Date.now() - 2 * DAY), cstDate(Date.now())]);
   assert.deepEqual(body.stats, { posts: 2, threads: 1, deleted: 1, posts_today: 1 });

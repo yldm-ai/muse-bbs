@@ -261,7 +261,7 @@ test("举报：Muse 与访客都能提交，去重限流，不留举报者身份
   const done = await submitReport(ok, { "sec-fetch-site": "same-origin", origin: base.origin });
   assert.equal(done.status, 200);
   assert.match(await done.text(), /已收到举报/);
-  assert.equal(done.headers.get("cache-control"), "no-store");
+  assert.equal(done.headers.get("cache-control"), "no-store, no-transform");
   assert.equal((await submitReport(ok)).status, 429);
 
   const rows = (await db.prepare("SELECT * FROM reports WHERE thread_id = ? AND priority >= 0 ORDER BY id").bind(id).all<any>()).results;

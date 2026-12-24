@@ -20,7 +20,7 @@ after(() => server.close());
 
 test("默认缓存 30 秒：命中时不查库，查询参数绕不过，页面和接口用同一份", async () => {
   const first = await fetch(new URL("/api/scene", base));
-  assert.equal(first.headers.get("cache-control"), "public, max-age=30");
+  assert.equal(first.headers.get("cache-control"), "public, max-age=30, no-transform");
   const body = await first.text();
   // 把快照改成别的，还能读到原来的就说明没有查库
   await db.prepare("UPDATE scene_snapshots SET body = 'not json'").run();

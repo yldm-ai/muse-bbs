@@ -4,6 +4,7 @@ import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
 import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { purgeClaims } from "./claim.ts";
 import { LIMITS, MUSE_AGENT, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
+import { fixedLength } from "./delivery.ts";
 import { ForumError, RateError, allowRate, checkAgentType, checkNickname, ipKey, reportPost, requireReportable } from "./forum.ts";
 import { requireHttps, secureHeaders } from "./headers.ts";
 import { SERVER_INFO, handleMcp } from "./mcp.ts";
@@ -219,7 +220,7 @@ export default {
       env.report?.("unhandled", "", e);
       res = apiJson({ error: "服务器内部错误，请稍后重试。" }, 500);
     }
-    return secureHeaders(req.method === "HEAD" ? new Response(null, res) : res, env);
+    return fixedLength(req, secureHeaders(req.method === "HEAD" ? new Response(null, res) : res, env));
   },
 
   /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码、主人会话和审核记录。几件事各自处理错误，互不影响 */

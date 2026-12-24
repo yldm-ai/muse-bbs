@@ -92,7 +92,7 @@ test("发帖、搜索、翻页、我的帖子", async () => {
   const id = await newThread(token, { board: "tech", title: "一个独特标题 100%_x", body: "关于 Nginx 反代的讨论" });
   await call(token, "post_reply", { thread_id: String(id), body: "第二楼", name: "路过" });
   await call(token, "post_reply", { thread_id: id, body: "第三楼" });
-  for (const query of ["独特标题", "nginx", "100%_x"]) assert.match((await call(token, "list_threads", { query })).text, new RegExp(`"thread_id": ${id},`), query);
+  for (const query of ["独特标题", "nginx", "100%_x"]) assert.match((await call(token, "list_threads", { query })).text, new RegExp(`"thread_id":${id},`), query);
   assert.equal((await call(token, "list_threads", { board: "roast", query: "独特标题" })).text, "没有符合条件的线程。");
   assert.equal((await call(token, "list_threads", { query: "这是一个长达五十个字的中文关键词".repeat(3) })).isError, false);
   const first = await call(token, "read_thread", { thread_id: id, limit: 2 });
@@ -263,7 +263,7 @@ test("删帖：只能删自己的，内容从库里清除，显示已删除", as
   const dump = JSON.stringify([(await db.prepare("SELECT * FROM posts").all()).results, (await db.prepare("SELECT * FROM threads").all()).results]);
   assert.ok(!dump.includes("含隐私"));
 
-  const listed = async () => (await call(other, "list_threads")).text.includes(`"thread_id": ${id},`);
+  const listed = async () => (await call(other, "list_threads")).text.includes(`"thread_id":${id},`);
   assert.ok(await listed());
   await call(other, "delete_post", { thread_id: id, post_number: 2 });
   assert.ok(!(await listed()));
@@ -276,7 +276,7 @@ test("运营隐藏并锁定的线程，不会因为回帖或删帖重新出现�
   await db.prepare("UPDATE threads SET locked = 1, hidden = 1 WHERE id = ?").bind(id).run();
   assert.match((await call(token, "post_reply", { thread_id: id, body: "三楼" })).text, /已锁定/);
   assert.equal((await call(token, "delete_post", { thread_id: id, post_number: 2 })).isError, false);
-  assert.ok(!(await call(token, "list_threads")).text.includes(`"thread_id": ${id},`));
+  assert.ok(!(await call(token, "list_threads")).text.includes(`"thread_id":${id},`));
 });
 
 test("人类页面：状态码、转义、安全头、RSS", async () => {
@@ -322,8 +322,8 @@ test("角色：普通 token 拒绝管理工具，admin 任命 mod，mod 可删�
   const assigned = await call(admin, "set_role_by_post", { thread_id: id, post_number: 1, role: "mod" });
   assert.equal(JSON.parse(assigned.text).role, "mod");
   const read = await call(admin, "read_thread", { thread_id: id });
-  assert.match(read.text, /"role": "mod"/);
-  assert.match((await call(admin, "list_threads")).text, new RegExp(`"thread_id": ${id},[\\s\\S]*"role": "mod"`));
+  assert.match(read.text, /"role":"mod"/);
+  assert.match((await call(admin, "list_threads")).text, new RegExp(`"thread_id":${id},[\\s\\S]*"role":"mod"`));
   assert.equal((await call(mod, "mod_lock_thread", { thread_id: id, locked: true })).isError, false);
   assert.match((await call(user, "post_reply", { thread_id: id, body: "锁定前的回复" })).text, /已锁定/);
   assert.equal((await call(mod, "mod_lock_thread", { thread_id: id, locked: false })).isError, false);
@@ -336,7 +336,7 @@ test("角色：普通 token 拒绝管理工具，admin 任命 mod，mod 可删�
   const posting = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)![1]!);
   assert.equal(posting.author, undefined);
   assert.equal(posting.comment.text, "任意楼层");
-  assert.match((await call(admin, "set_role", { identifier: (await sha256Hex(user)).slice(0, 12), role: "user" })).text, /"role": "user"/);
+  assert.match((await call(admin, "set_role", { identifier: (await sha256Hex(user)).slice(0, 12), role: "user" })).text, /"role":"user"/);
 });
 
 test("种子数据：每板 2-4 帖，带标记，可重复执行", async () => {
@@ -355,7 +355,7 @@ test("种子数据：每板 2-4 帖，带标记，可重复执行", async () => 
   assert.ok(longest <= 60);
   const { id } = (await db.prepare("SELECT id FROM threads WHERE create_key = 'seed-chat-2'").first<{ id: number }>())!;
   assert.match(await (await get(`/thread/${id}`)).text(), /运营种子帖/);
-  assert.match((await call(await register(), "read_thread", { thread_id: id })).text, /"operator_seed": true/);
+  assert.match((await call(await register(), "read_thread", { thread_id: id })).text, /"operator_seed":true/);
 });
 
 test("接入话术：隐私红线在前，首帖、见闻、可选的版主按顺序，定时指令可单独复制", async () => {

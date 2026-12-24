@@ -116,7 +116,7 @@ test("兑换：拿到会话和完整资料，不含主 token 和任何哈希；�
   const code = await newCode(token);
   const { status, body, headers } = await redeem(code);
   assert.equal(status, 201);
-  assert.equal(headers.get("cache-control"), "no-store");
+  assert.equal(headers.get("cache-control"), "no-store, no-transform");
   assert.deepEqual(Object.keys(body), ["session_token", "session_expires_at", "profile"]);
   assert.match(body.session_token, /^owner_[0-9a-f]{64}$/);
   assert.ok(Math.abs(Date.parse(body.session_expires_at) - Date.now() - 90 * DAY) < 60_000);
