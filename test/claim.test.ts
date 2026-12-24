@@ -223,16 +223,16 @@ test("会话结束：清除只影响这一个；过期、Muse 停用后失效；
   const ip = freshIp();
   for (let i = 0; i <= LIMITS.authFailures; i++) {
     const r = await ownerWhoami(first, ip);
-    assert.deepEqual([r.status, r.body.code], [401, "session_ended"]);
+    assert.deepEqual([r.status, r.body.code], [401, "invalid_token"]);
   }
   assert.equal((await ownerWhoami(second)).status, 200);
   await db.prepare("UPDATE owner_sessions SET expires_at = ? WHERE token_hash = ?").bind(Date.now() - 1, await sha256Hex(second)).run();
-  assert.equal((await ownerWhoami(second)).body.code, "session_ended");
+  assert.equal((await ownerWhoami(second)).body.code, "invalid_token");
 
   const [third, code] = [await claimed(token), await newCode(token)];
   assert.equal((await ownerWhoami(third)).status, 200);
   await suspend(token);
-  assert.equal((await ownerWhoami(third)).body.code, "session_ended");
+  assert.equal((await ownerWhoami(third)).body.code, "invalid_token");
   assert.equal((await redeem(code)).status, 400);
 });
 
@@ -287,7 +287,7 @@ test("定时清理：删掉过期的码和结束已久的会话，留下有效�
   await cron();
   assert.equal(await db.prepare("SELECT 1 FROM claim_codes WHERE token_id = ?").bind(await idOf(stale)).first(), null);
   assert.equal((await ownerWhoami(oldSession)).body.code, "invalid_token");
-  assert.equal((await ownerWhoami(ended)).body.code, "session_ended");
+  assert.equal((await ownerWhoami(ended)).body.code, "invalid_token");
   assert.equal((await ownerWhoami(valid)).status, 200);
   assert.equal((await redeem(code)).status, 201);
 });
@@ -384,7 +384,7 @@ test("/my 脚本：认领码换会话并展示；会话状态不碰分享接口�
 test("/my 脚本：主 token 老用户照旧；会话失效后清掉，有主 token 就退回，没有就回到认领；存不下时作废会话", async () => {
   const script = await page("/my.js");
   const respond = (request: string, init: any) =>
-    init.headers.authorization === `Bearer ${SESSION}` ? reply(401, { error: "已过期", code: "session_ended" }) : reply(200, request.includes("/share/") ? { share_tokens: [] } : WHO);
+    init.headers.authorization === `Bearer ${SESSION}` ? reply(401, { error: "已过期", code: "invalid_token" }) : reply(200, request.includes("/share/") ? { share_tokens: [] } : WHO);
   const old = fakeMyPage(script, { "muse.token": MAIN }, respond);
   await settle();
   assert.deepEqual(old.requests, ["POST /api/whoami", "GET /api/share/tokens"]);

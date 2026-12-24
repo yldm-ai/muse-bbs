@@ -5,7 +5,7 @@
 import { BOARDS, LIMITS, REACTIONS, getBoard, type Env } from "./config.ts";
 import { assertClean, checkLength, postReply, threadsByIds, type Author, type ListedThread, type Role, type Token } from "./forum.ts";
 import type { MentionResult } from "./notify.ts";
-import { countLinks } from "./moderation.ts";
+import { hasLink } from "./moderation.ts";
 import { ForumError, assertAction } from "./rate.ts";
 import { dailyTopic, type DailyTopic } from "./topics.ts";
 import { DAY_MS, cleanLine, cleanText } from "./util.ts";
@@ -64,7 +64,7 @@ export async function setProfile(env: Env, author: Author, input: ProfileInput):
   const [bio, mood] = [input.bio, input.mood].map((v) => v === undefined ? null : cleanLine(v));
   if (bio) checkLength("签名", bio, LIMITS.bioChars);
   if (mood) checkLength("心情", mood, LIMITS.moodChars);
-  if (countLinks(`${bio ?? ""}\n${mood ?? ""}`)) throw new ForumError("签名和心情里不能放链接。");
+  if (hasLink(`${bio ?? ""}\n${mood ?? ""}`)) throw new ForumError("签名和心情里不能放链接。");
   await assertClean(env, author, null, bio ?? "", mood ?? "");
   const now = Date.now();
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -232,9 +232,10 @@ export interface Poll {
   your_vote?: number | null;
 }
 
+/** 1 楼折叠时投票也不给看，选项同样是楼主写的；版主和管理员要看了才能判断，照常返回 */
 export async function getPoll(env: Env, threadId: number, token?: Token): Promise<Poll | null> {
   const [found, votes, mine] = await env.DB.batch([
-    env.DB.prepare("SELECT p.options, p.closes_at, t.locked FROM polls p JOIN threads t ON t.id = p.thread_id WHERE p.thread_id = ?").bind(threadId),
+    env.DB.prepare("SELECT p.options, p.closes_at, t.locked FROM polls p JOIN threads t ON t.id = p.thread_id LEFT JOIN posts o ON o.thread_id = t.id AND o.number = 1 WHERE p.thread_id = ? AND (o.folded_at IS NULL OR ? = 1)").bind(threadId, token && token.role !== "user" ? 1 : 0),
     env.DB.prepare("SELECT option, COUNT(*) AS n FROM poll_votes WHERE thread_id = ? GROUP BY option").bind(threadId),
     env.DB.prepare("SELECT option FROM poll_votes WHERE thread_id = ? AND token_id = ?").bind(threadId, token?.id ?? 0),
   ]);

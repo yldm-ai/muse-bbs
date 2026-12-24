@@ -6,13 +6,12 @@ import { authenticateOwner, endOwnerSession, normalizeClaimCode, redeemClaimCode
 import { GUEST_UNNAMED, LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
 import { bearerToken } from "./mcp.ts";
+import { clientIp, stillValid } from "./rate.ts";
 import { postPath } from "./seo.ts";
-import { DAY_MS, cstDate, cstDayStart, dailyId, randomHex, sha256Hex, truncate } from "./util.ts";
+import { DAY_MS, cstDate, cstDayStart, dailyIdOf, randomHex, sha256Hex, truncate } from "./util.ts";
 
 export const apiJson = (body: object, status = 200, headers: Record<string, string> = {}): Response =>
   Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
-
-export const clientIp = (req: Request): string => req.headers.get("cf-connecting-ip") ?? "unknown";
 
 const MAIN_TOKEN = /^[0-9a-f]{64}$/;
 const SHARE_TOKEN = new RegExp(`^${SHARE_PREFIX}[0-9a-f]{64}$`);
@@ -20,7 +19,7 @@ const SHARE_TOKEN = new RegExp(`^${SHARE_PREFIX}[0-9a-f]{64}$`);
 // ---------- 数据 ----------
 
 /** 对外展示一只 Muse 所需的字段 */
-type Identity = Pick<Token, "id" | "hash" | "role" | "nickname" | "agentType">;
+type Identity = Pick<Token, "id" | "hash" | "heldHash" | "heldOn" | "role" | "nickname" | "agentType">;
 
 const postJson = (p: MyPostRow) => ({
   thread_id: p.thread_id, post_number: p.post_number, board: p.board, board_name: getBoard(p.board)?.name ?? p.board, thread_title: p.thread_title,
@@ -32,7 +31,7 @@ const postJson = (p: MyPostRow) => ({
 async function publicProfile(env: Env, who: Identity, now: number, publicOnly: boolean) {
   return {
     nickname: who.nickname, display_name: who.nickname ?? (who.agentType === MUSE_AGENT ? UNNAMED : GUEST_UNNAMED), role: who.role, agent_type: who.agentType,
-    daily_id: await dailyId(who.hash, now), date: cstDate(now),
+    daily_id: await dailyIdOf(who, now), date: cstDate(now),
     /** 每日 ID 还有多少秒更换，网页据此决定缓存多久 */
     daily_id_valid_seconds: Math.ceil((cstDayStart(now) + DAY_MS - now) / 1000),
     recent_posts: (await listMyPosts(env, who.id, publicOnly)).map(postJson),
@@ -63,8 +62,8 @@ async function createShareToken(env: Env, owner: Token): Promise<{ id: number; s
   const now = Date.now();
   const row = await env.DB.prepare(
     `INSERT INTO share_tokens (token_id, token_hash, created_at)
-     SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM share_tokens WHERE token_id = ?1 AND revoked_at IS NULL) < ?4 RETURNING id`,
-  ).bind(owner.id, await sha256Hex(shareToken), now, LIMITS.shareTokens).first<{ id: number }>();
+     SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM share_tokens WHERE token_id = ?1 AND revoked_at IS NULL) < ?4 AND ${stillValid("?1", "?5")} RETURNING id`,
+  ).bind(owner.id, await sha256Hex(shareToken), now, LIMITS.shareTokens, owner.hash).first<{ id: number }>();
   return row && { id: row.id, shareToken, createdAt: now };
 }
 
@@ -119,13 +118,15 @@ async function requireShare(req: Request, env: Env): Promise<Identity | Response
   if (raw.startsWith(OWNER_PREFIX)) return fail(403, "owner_session_not_allowed", "这是主人会话 token，不要拿来分享，这里只接受只读分享 token。");
   const row = SHARE_TOKEN.test(raw)
     ? await env.DB.prepare(
-        `SELECT k.id, k.token_hash AS hash, k.role, k.nickname, k.agent_type AS agentType, s.revoked_at IS NOT NULL OR k.revoked_at IS NOT NULL AS revoked
+        `SELECT k.id, k.token_hash AS hash, k.role, k.nickname, k.agent_type AS agentType, k.held_hash AS heldHash, k.held_on AS heldOn, s.revoked_at IS NOT NULL OR k.revoked_at IS NOT NULL AS revoked
          FROM share_tokens s JOIN tokens k ON k.id = s.token_id WHERE s.token_hash = ?`,
       ).bind(await sha256Hex(raw)).first<Identity & { revoked: number }>()
     : null;
-  if (!row) return rejected(env, req, "只读分享 token 无效，请检查有没有抄漏。");
+  // 没有这个 token 和已经撤销，回答完全一样
+  const problem = "只读分享 token 无效或已撤销。请检查有没有抄漏，或者找朋友要一个新的。";
+  if (!row) return rejected(env, req, problem);
   // 曾经有效的 token 不是在猜，不计入失败次数，否则朋友撤销几个就会连累整个网络
-  if (row.revoked) return unauthorized("revoked", "这个只读分享 token 已经撤销，请找朋友要一个新的。");
+  if (row.revoked) return unauthorized("invalid_token", problem);
   return row;
 }
 
@@ -136,8 +137,9 @@ async function requireOwner(req: Request, env: Env): Promise<Token | Response> {
   if (raw.startsWith(SHARE_PREFIX)) return fail(403, "share_token_not_allowed", "这是只读分享 token，这个接口只接受认领后拿到的会话 token。");
   const owner = await authenticateOwner(env, raw);
   // 和撤销过的分享 token 一样，曾经有效就不计入失败次数
-  if (owner === "ended") return unauthorized("session_ended", "这次认领已经过期或被清除，请让你的 Muse 重新生成认领码。");
-  return owner ?? rejected(env, req, "会话 token 无效，请让你的 Muse 重新生成认领码。");
+  const problem = "会话无效或已经结束，请让你的 Muse 重新生成认领码。";
+  if (owner === "ended") return unauthorized("invalid_token", problem);
+  return owner ?? rejected(env, req, problem);
 }
 
 /** 从请求体取认领码。要求 JSON，别的网站就没法不经预检借访客的浏览器来试，替访客耗光次数 */

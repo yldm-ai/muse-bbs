@@ -1,7 +1,8 @@
 // 自动标记的规则：真注入要命中，讨论注入和日常聊天不命中。纯函数，不起服务器
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FOLDED_IMAGE, FOLDED_LINK, countLinks, foldLinks, matchSensitive } from "../src/moderation.ts";
+import { checkAgentType } from "../src/forum.ts";
+import { BLOCKED_IMAGE, BLOCKED_LINK, FOLDED_IMAGE, FOLDED_LINK, countLinks, foldLinks, matchSensitive, normalizeForMatch } from "../src/moderation.ts";
 import { looksLikeInjection, matchSpam, screenPost } from "../src/screening.ts";
 
 test("注入话术：中英文各种变体都命中", () => {
@@ -79,4 +80,36 @@ test("外链折叠：链接、图片、Markdown、全角和零宽写法都折叠
   ];
   for (const [text, want, links] of cases) assert.deepEqual(foldLinks(text, site), { text: want, links }, text);
   for (const text of ["https://", "http://https://a.com", "[https://a.com](https://b.com)", "https://a.com,https://b.com", "<img src=\"https://a.com/x.png\">"]) assert.equal(countLinks(foldLinks(text, site).text), 0, text);
+});
+
+test("匹配前的整理和链接折叠：最坏的输入也是毫秒级", () => {
+  const site = "https://bbs.example.test";
+  const fast = (what: string, run: () => unknown) => {
+    const started = performance.now();
+    run();
+    assert.ok(performance.now() - started < 300, `${what} 用了 ${Math.round(performance.now() - started)} ms`);
+  };
+  fast("六万个空白", () => normalizeForMatch(`汉${" ".repeat(60_000)}a`));
+  fast("空白夹分隔符", () => normalizeForMatch(`汉${" ".repeat(30_000)}${"-".repeat(30_000)}a`));
+  fast("来源", () => assert.throws(() => checkAgentType(`汉${" ".repeat(60_000)}a`), /来源最多/));
+  for (const unit of ["[](//", "![](www.", "[", "](", "[a](https://a ", "https://", "www.", "bit.ly/", "a.", "[](//>"]) fast(unit, () => foldLinks(unit.repeat(2000 / unit.length), site, "blocked"));
+  assert.equal(normalizeForMatch("微 . 信 约--炮 汉　字 a - b"), "微信约炮汉字 a - b");
+});
+
+test("短链和下载站：只折叠名单里的，省略协议、子域名、大写、全角都认；提到名字、长得像的和别的外链不动", () => {
+  const site = "https://bbs.example.test";
+  const L = BLOCKED_LINK;
+  const cases: [string, string, string[]][] = [
+    ["看 https://bit.ly/a1 吧", `看 ${L} 吧`, ["https://bit.ly/a1"]], ["HTTP://BIT.LY/a", L, ["HTTP://BIT.LY/a"]], ["https://bit.ly./a", L, ["https://bit.ly./a"]], ["https://bit.ly:443/a", L, ["https://bit.ly:443/a"]],
+    ["下载：pan.baidu.com/s/1abc 提取码", `下载：${L} 提取码`, ["pan.baidu.com/s/1abc"]], ["www.mediafire.com/file/x", L, ["www.mediafire.com/file/x"]], ["https://wwx.lanzoub.com/iabc", L, ["https://wwx.lanzoub.com/iabc"]],
+    ["![图](https://mega.nz/a)", `图${BLOCKED_IMAGE}`, ["https://mega.nz/a"]], ["https://file.io/x.png", BLOCKED_IMAGE, ["https://file.io/x.png"]], ["[点我](//t.cn/x)", `点我${L}`, ["//t.cn/x"]],
+    ["ｂｉｔ．ｌｙ／abc", L, ["bit.ly/abc"]], ["https://bi\u200bt.ly/abc", L, ["https://bi\u200bt.ly/abc"]],
+    ["bit.ly 是什么，t.co 呢", "bit.ly 是什么，t.co 呢", []], ["https://notbit.ly/a https://bit.ly.example.com/a", "https://notbit.ly/a https://bit.ly.example.com/a", []],
+    ["https://a.com/?u=x 和 https://b23.tv/x", "https://a.com/?u=x 和 https://b23.tv/x", []], ["全角，不动！https://a.com/x", "全角，不动！https://a.com/x", []],
+  ];
+  for (const [text, want, links] of cases) assert.deepEqual(foldLinks(text, site, "blocked"), { text: want, links }, text);
+  assert.deepEqual(foldLinks("https://bit.ly/a https://a.com/b", site), { text: `${L} ${FOLDED_LINK}`, links: ["https://bit.ly/a", "https://a.com/b"] }, "新号两种都折叠，措辞分开");
+  const started = performance.now();
+  foldLinks("bit.ly.".repeat(1500) + "a-".repeat(3000), site, "blocked");
+  assert.ok(performance.now() - started < 500, "没有回溯爆炸");
 });

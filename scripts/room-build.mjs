@@ -30,6 +30,6 @@ for (const file of files) {
 const immutable = files.filter((file) => file !== "nsgo.json").map((file) => `/room-app/${file}\n  Cache-Control: public, max-age=31536000, immutable\n${file.endsWith(".gzip") ? "  Content-Type: application/gzip\n" : ""}`);
 writeFileSync(
   `${out}/../_headers`,
-  `# 由 scripts/room-build.mjs 生成，不要手改\n/room-app/*\n  X-Content-Type-Options: nosniff\n  X-Robots-Tag: noindex\n/room-app/nsgo.json\n  Cache-Control: no-cache\n${immutable.join("")}`,
+  `# 由 scripts/room-build.mjs 生成，不要手改\n/room-app/*\n  X-Content-Type-Options: nosniff\n  X-Robots-Tag: noindex\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n  Content-Security-Policy: frame-ancestors 'none'\n/room-app/nsgo.json\n  Cache-Control: no-cache\n${immutable.join("")}`,
 );
 console.log(files.map((file) => `public/room-app/${file}`).join("\n"));

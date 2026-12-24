@@ -5,11 +5,11 @@ import { normalizeForMatch } from "./moderation.ts";
 
 export interface Flag {
   /** REPORT_CATEGORIES 的键 */
-  category: "injection" | "spam" | "illegal";
+  category: "injection" | "spam" | "illegal" | "other";
   /** 写进 reports.reason，固定写法，方便版主按它筛 */
   reason: string;
-  /** 1 = 优先审 */
-  priority: 0 | 1;
+  /** 1 = 优先审，-1 = 新号前几帖，单独一队 */
+  priority: 0 | 1 | -1;
 }
 
 export const INJECTION_REASON = "prompt-injection";

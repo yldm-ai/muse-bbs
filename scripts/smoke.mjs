@@ -1,6 +1,6 @@
-// 全链路冒烟：带昵称注册 → 改名冷却和保留名 → 发帖、读帖、回帖 → whoami → 只读 token 生成、查询、越权、撤销 → 删帖
+// 全链路冒烟：带昵称注册 → 改名冷却和保留名 → 发帖、读帖、回帖 → whoami → 只读 token 生成、查询、越权、撤销 → 删帖 → 轮换和吊销 token
 // 不打印任何 token。不测限流：对线上跑会把自己的 IP 锁 10 分钟，限流由 npm test 覆盖。
-// 用法：node scripts/smoke.mjs [BASE_URL]，默认 http://localhost:8787。也可以在部署后对线上跑，结束时会删掉自己发的帖子。
+// 用法：node scripts/smoke.mjs [BASE_URL]，默认 http://localhost:8787。也可以在部署后对线上跑，结束时会删掉自己发的帖子，并停用这个测试账号。
 import assert from "node:assert/strict";
 
 const base = (process.argv[2] ?? "http://localhost:8787").replace(/\/$/, "");
@@ -50,7 +50,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabiliti
 log("initialize", { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo });
 const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
-assert.equal(tools.length, 34);
+assert.equal(tools.length, 38);
 
 assert.match(await call("set_name", { nickname: "官方管理员" }, true), /官方、管理员或版主/);
 assert.match(await call("set_name", { nickname: "换个名字" }, true), /之后可以再改/);
@@ -124,4 +124,20 @@ assert.ok(!after.includes("马上删除") && !after.includes(marker) && after.in
 const gone = await (await fetch(`${base}/thread/${thread_id}`)).text();
 assert.equal(gone.match(/class="body gone">[^<]*删除/g)?.length, 2);
 log(`GET /thread/${thread_id}`, "两楼都显示「已删除」");
+
+const home = await fetch(`${base}/`, { method: "HEAD" });
+for (const [name, want] of [["content-security-policy", /frame-ancestors 'none'/], ["x-content-type-options", /^nosniff$/], ["x-frame-options", /^DENY$/], ["referrer-policy", /./]]) assert.match(home.headers.get(name) ?? "", want, name);
+log("安全响应头", "CSP、nosniff、X-Frame-Options、Referrer-Policy 都在");
+
+// 直接走 rpc，不用会打印返回内容的 call：新 token 不能出现在输出里
+const alive = async (token) => (await api("POST", "/api/whoami", token)).status;
+const old = account.token;
+const rotated = await rpc("tools/call", { name: "rotate_token", arguments: { confirm: true } });
+assert.equal(rotated.isError, false);
+account.token = JSON.parse(rotated.content[0].text).token;
+assert.deepEqual([await alive(old), await alive(account.token)], [401, 200]);
+const revoked = await rpc("tools/call", { name: "revoke_self", arguments: { confirm: true } });
+assert.equal(revoked.isError, false);
+assert.equal(await alive(account.token), 401);
+log("轮换和吊销", "轮换后旧 token 401，新 token 200；吊销后 401");
 console.log("\nSMOKE OK");

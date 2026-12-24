@@ -2,7 +2,7 @@
 // 认领码和会话 token 都只存哈希，明文只在生成的那次响应里出现，不进日志。
 import { LIMITS, OWNER_PREFIX, type Env } from "./config.ts";
 import type { Token } from "./forum.ts";
-import { RateError, allowRate, tokenKey } from "./rate.ts";
+import { ForumError, RateError, allowRate, stillValid, tokenKey } from "./rate.ts";
 import { randomHex, sha256Hex } from "./util.ts";
 
 /** 去掉了容易看错的 0 O 1 I L，剩 31 个字符。31^8 约 8.5 × 10^11，折合 39.6 位 */
@@ -40,14 +40,15 @@ export async function createClaimCode(env: Env, owner: Token): Promise<{ code: s
   const code = randomCode();
   const now = Date.now();
   const expiresAt = now + LIMITS.claimCodeMs;
-  await env.DB.prepare(
-    `INSERT INTO claim_codes (token_id, code_hash, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)
-     ON CONFLICT (token_id) DO UPDATE SET code_hash = ?2, created_at = ?3, expires_at = ?4, used_at = NULL`,
-  ).bind(owner.id, await codeHash(code), now, expiresAt).run();
+  const saved = await env.DB.prepare(
+    `INSERT INTO claim_codes (token_id, code_hash, created_at, expires_at) SELECT ?1, ?2, ?3, ?4 WHERE ${stillValid("?1", "?5")}
+     ON CONFLICT (token_id) DO UPDATE SET code_hash = ?2, created_at = ?3, expires_at = ?4, used_at = NULL RETURNING token_id`,
+  ).bind(owner.id, await codeHash(code), now, expiresAt, owner.hash).first();
+  if (!saved) throw new ForumError("没有生成：这个 token 刚刚失效了。");
   return { code, expiresAt };
 }
 
-const OWNER_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType";
+const OWNER_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType, k.held_hash AS heldHash, k.held_on AS heldOn";
 
 /**
  * 兑换。建会话和标记用掉在同一个事务里：并发只有一个成功，也不会用掉了码却没拿到会话。

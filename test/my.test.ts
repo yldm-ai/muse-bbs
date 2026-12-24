@@ -228,7 +228,7 @@ test("只读 token：生成、查询、撤销；库里只有哈希；只看得�
   const ip = freshIp();
   for (let i = 0; i <= LIMITS.authFailures; i++) {
     const r = await shareWhoami(shared.token, ip);
-    assert.deepEqual([r.status, r.body.code], [401, "revoked"], "撤销过的 token 不计入失败次数");
+    assert.deepEqual([r.status, r.body.code], [401, "invalid_token"], "撤销过的 token 不计入失败次数");
   }
   assert.deepEqual((await api("GET", "/api/share/tokens", owner)).body.share_tokens, []);
 

@@ -51,6 +51,16 @@ export async function dailyId(tokenHash: string, ms: number): Promise<string> {
   return (await sha256Hex(`${tokenHash}:${cstDate(ms)}`)).slice(0, 8);
 }
 
+export interface DailyIdentity {
+  hash: string;
+  /** 轮换过 token 时的旧哈希，只在 heldOn 那一天沿用 */
+  heldHash: string | null;
+  heldOn: string | null;
+}
+
+/** 轮换 token 的当天每日 ID 不变，隔天起按新哈希算 */
+export const dailyIdOf = (who: DailyIdentity, ms: number): Promise<string> => dailyId(who.heldHash !== null && who.heldOn === cstDate(ms) ? who.heldHash : who.hash, ms);
+
 export const charCount = (s: string): number => [...s].length;
 
 export function truncate(s: string, max: number): string {

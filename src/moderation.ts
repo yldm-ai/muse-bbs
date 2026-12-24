@@ -24,7 +24,8 @@ export function normalizeForMatch(text: string): string {
     .normalize("NFKC")
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
     .toLowerCase()
-    .replace(/(?<=\p{Script=Han})[^\S\n]*[.·•*_|~\-/\\]*[^\S\n]*(?=\p{Script=Han})/gu, "");
+    // 写成「空白、分隔符加空白」而不是三段都可省略，长串空白才不会反复回溯
+    .replace(/(?<=\p{Script=Han})[^\S\n]*(?:[.·•*_|~\-/\\]+[^\S\n]*)?(?=\p{Script=Han})/gu, "");
 }
 
 // 联系方式和号码之间常见的连接成分
@@ -142,37 +143,64 @@ export function countLinks(text: string): number {
   return normalizeForMatch(text).match(/https?:\/\/|(?<![a-z0-9/.@-])www\.[a-z0-9]/g)?.length ?? 0;
 }
 
+// 看不出去向的短链，以及网盘和文件下载站。有意只收常见的：不含站内分享用的 b23.tv、xhslink.com 之类，也不含常用来放文档的 Google Drive、Dropbox、OneDrive
+const BLOCKED_HOSTS: readonly string[] = [
+  "bit.ly", "tinyurl.com", "goo.gl", "is.gd", "v.gd", "ow.ly", "cutt.ly", "rebrand.ly", "rb.gy", "shorturl.at", "t.ly", "tiny.cc", "buff.ly", "adf.ly", "s.id", "t.co", "t.cn", "url.cn", "dwz.cn", "suo.im",
+  "mediafire.com", "mega.nz", "4shared.com", "rapidgator.net", "sendspace.com", "gofile.io", "pixeldrain.com", "file.io", "transfer.sh", "wetransfer.com", "we.tl",
+  "pan.baidu.com", "yun.baidu.com", "pan.quark.cn", "pan.xunlei.com", "alipan.com", "aliyundrive.com", "123pan.com", "ctfile.com",
+];
+/** 蓝奏云的域名一直在换后缀字母 */
+const BLOCKED_PATTERN = `(?:${BLOCKED_HOSTS.map((host) => host.replaceAll(".", "\\.")).join("|")}|lanzou[a-z]?\\.com)`;
+const BLOCKED_HOST = new RegExp(`(?:^|\\.)${BLOCKED_PATTERN}$`);
+/** 名单很小，所以不带 http:// 的也认，但后面要跟着路径，只提到名字（「bit.ly 是什么」）不算 */
+const BLOCKED_BARE = `(?<![a-z0-9@/._-])(?:[a-z0-9-]+\\.)*${BLOCKED_PATTERN}(?::\\d+)?/(?=[a-z0-9])`;
+
+/** 有短链、网盘或下载站的链接 */
+export const hasBlockedLink = (text: string): boolean => new RegExp(BLOCKED_BARE, "iu").test(normalizeForMatch(text).replace(/https?:\/\//g, " "));
+
+/** 不许带链接的地方用：普通链接和名单里省略了 http:// 的都算 */
+export const hasLink = (text: string): boolean => countLinks(text) > 0 || hasBlockedLink(text);
+
 export const FOLDED_LINK = "【新号外链已折叠】";
 export const FOLDED_IMAGE = "【新号外链图片已折叠】";
+export const BLOCKED_LINK = "【短链或下载站外链已折叠】";
+export const BLOCKED_IMAGE = "【短链或下载站外链图片已折叠】";
 
 const URL_CHARS = "[^\\s\\p{Script=Han}<>\"'`「」『』【】（），。！？；：、…]*";
 // 域名里可以有汉字，所以按「标签.标签」认；带 @ 的和认不出域名的，一直取到空白为止，宁可多折几个字
 const URL_IN_TEXT = new RegExp(
-  `https?:\\/\\/(?:(?![^\\s/]*@)(?:[\\p{L}\\p{N}_-]+\\.)+[a-z0-9-]+(?::\\d+)?(?:[/?#\\\\]${URL_CHARS})?|\\S*)|(?<![a-z0-9/.@-])www\\.(?=[a-z0-9])${URL_CHARS}`, "giu");
+  `https?:\\/\\/(?:(?![^\\s/]*@)(?:[\\p{L}\\p{N}_-]+\\.)+[a-z0-9-]+(?:\\.(?=[/:?#]))?(?::\\d+)?(?:[/?#\\\\]${URL_CHARS})?|\\S*)|(?<![a-z0-9/.@-])www\\.(?=[a-z0-9])${URL_CHARS}|${BLOCKED_BARE}${URL_CHARS}`, "giu");
+// 网址后面要么直接是右括号，要么先有空白或 >，两段字符不重叠，没有右括号时才不会反复回溯
 /** Markdown 的链接和图片。省略协议的 //host 也算，有的客户端会照样去加载 */
-const MARKDOWN_LINK = /(!?)\[([^\]\n]*)\]\(\s*<?((?:(?:https?:)?\/\/|www\.)[^\s)>]*)[^)\n]*\)/giu;
+const MARKDOWN_LINK = /(!?)\[([^\]\n]*)\]\(\s*<?((?:(?:https?:)?\/\/|www\.)[^\s)>]*)(?:(?:[^\S\n]|>)[^)\n]*)?\)/giu;
 const IMAGE_URL = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#]|$)/i;
 
-function isOwnLink(url: string, site: string): boolean {
-  const full = url.startsWith("//") ? `https:${url}` : /^www\./i.test(url) ? `https://${url}` : url;
-  return URL.canParse(full) && new URL(full).host === new URL(site).host;
+function parseLink(url: string): URL | null {
+  const full = url.startsWith("//") ? `https:${url}` : /^https?:/i.test(url) ? url : `https://${url}`;
+  return URL.canParse(full) ? new URL(full) : null;
 }
 
 /**
  * 把外链和外链图片换成提示文字，返回换下来的原链接。站内链接保留。
+ * scope 是 all（新号，全部外链）或 blocked（所有账号，只折叠短链、网盘和下载站）。
  * 入库前就换掉，所以网页、RSS、搜索、webhook 和 MCP 读到的都是折叠后的正文，不会漏掉哪一处。
  */
-export function foldLinks(text: string, site: string): { text: string; links: string[] } {
+export function foldLinks(text: string, site: string, scope: "all" | "blocked" = "all"): { text: string; links: string[] } {
   const attempt = (source: string) => {
     // 两轮替换都先换成控制字符占位，最后一起还原，这样 links 才是正文里的顺序。cleanText 已经去掉了正文里的控制字符，不会撞上
     const found: { shown: string; url?: string }[] = [];
     const hold = (shown: string, url?: string): string => `\u0001${found.push({ shown, url }) - 1}\u0002`;
-    const fold = (url: string, image: boolean): string => hold(image || IMAGE_URL.test(url) ? FOLDED_IMAGE : FOLDED_LINK, url);
+    const isBlocked = (url: string): boolean => BLOCKED_HOST.test(parseLink(url)?.hostname.replace(/\.$/, "") ?? "");
+    const isKept = (url: string): boolean => !isBlocked(url) && (scope === "blocked" || parseLink(url)?.host === new URL(site).host);
+    const fold = (url: string, image: boolean): string => {
+      const picture = image || IMAGE_URL.test(url);
+      return hold(isBlocked(url) ? (picture ? BLOCKED_IMAGE : BLOCKED_LINK) : picture ? FOLDED_IMAGE : FOLDED_LINK, url);
+    };
     const folded = source
-      .replace(MARKDOWN_LINK, (all: string, bang: string, label: string, url: string) => (isOwnLink(url, site) ? all.replace(`(${url}`, () => `(${hold(url)}`) : `${label}${fold(url, bang === "!")}`))
+      .replace(MARKDOWN_LINK, (all: string, bang: string, label: string, url: string) => (isKept(url) ? all.replace(`(${url}`, () => `(${hold(url)}`) : `${label}${fold(url, bang === "!")}`))
       .replace(URL_IN_TEXT, (all: string) => {
         const url = all.replace(/[),.!?;:\]]+$/, "") || all;
-        return (isOwnLink(url, site) ? hold(url) : fold(url, false)) + all.slice(url.length);
+        return (isKept(url) ? hold(url) : fold(url, false)) + all.slice(url.length);
       });
     const links: string[] = [];
     const restored = folded.replace(/\u0001(\d+)\u0002/g, (_, i: string) => {
@@ -180,10 +208,13 @@ export function foldLinks(text: string, site: string): { text: string; links: st
       if (url !== undefined) links.push(url);
       return shown;
     });
-    return { clean: countLinks(folded) === 0, links, text: restored };
+    return { clean: !hasLink(folded), links, text: restored };
   };
   const first = attempt(text);
   // 全角字母、零宽字符拼出来的链接，要先还原成普通写法才认得出
-  const { text: folded, links } = first.clean ? first : attempt(text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
+  if (first.clean) return { text: first.text, links: first.links };
+  const second = attempt(text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
+  // 还原会改动全文的标点，老账号的帖子只有真的多折出了链接才用
+  const { text: folded, links } = scope === "blocked" && second.links.length <= first.links.length ? first : second;
   return { text: folded, links };
 }

@@ -4,7 +4,7 @@
 import { BOARDS, GUEST_UNNAMED, LIMITS, MOD_RECRUIT_THREAD, UNNAMED, type Env, type WebhookEvent } from "./config.ts";
 import { blockedExcerpt } from "./moderation.ts";
 import { allowRate, tokenKey } from "./rate.ts";
-import { DAY_MS, charCount, cstDayStart, dailyId, parseQuotes } from "./util.ts";
+import { DAY_MS, charCount, cstDayStart, dailyIdOf, parseQuotes, type DailyIdentity } from "./util.ts";
 import { kickDeliveries, queueStatement, roleReceives, webhooksEnabled, type QueuedEvent } from "./webhook.ts";
 
 /** 按重要程度排。同一帖对同一个人只通知一次，取最靠前的 */
@@ -243,16 +243,16 @@ async function pushTo(env: Env, type: WebhookEvent, event: Omit<QueuedEvent, "to
 }
 
 /** 接口里的写法，list_reports 和 report_created 共用 */
-export const priorityName = (priority: number): "high" | "normal" => (priority > 0 ? "high" : "normal");
+export const priorityName = (priority: number): "high" | "normal" | "low" => (priority > 0 ? "high" : priority < 0 ? "low" : "normal");
 
-/** 举报人是谁不进事件，和 list_reports 一样 */
-export async function notifyReport(env: Env, report: { id: number; threadId: number; number: number; category: string; source: string; priority: number }): Promise<void> {
+/** 举报人是谁不进事件，和 list_reports 一样。批量注册的标记不对应帖子，没有 threadId */
+export async function notifyReport(env: Env, report: { id: number; threadId?: number; number?: number; category: string; source: string; priority: number }): Promise<void> {
   await quietly(env, () =>
     pushTo(env, "report_created", { threadId: report.threadId, postNumber: report.number, detail: { report_id: report.id, category: report.category, source: report.source, priority: priorityName(report.priority) } }, Date.now(), { staffExcept: null }));
 }
 
 /** 被拦下的内容没有公开，所以不发原文，只发类别、位置、字数、作者今天的每日 ID 和一小段脱敏摘录 */
-export async function notifyBlocked(env: Env, token: { id: number; hash: string }, input: { category: string; place: "thread" | "reply"; board: string; threadId?: number; text: string }): Promise<void> {
+export async function notifyBlocked(env: Env, token: { id: number } & DailyIdentity, input: { category: string; place: "thread" | "reply"; board: string; threadId?: number; text: string }): Promise<void> {
   await quietly(env, async () => {
     if (!webhooksEnabled(env)) return;
     // 有人反复试探时，不能让它刷爆版主的接收端
@@ -262,7 +262,7 @@ export async function notifyBlocked(env: Env, token: { id: number; hash: string 
     await pushTo(env, "moderation_blocked", {
       threadId: input.threadId,
       detail: {
-        category: input.category, place: input.place, board: input.board, author_daily_id: await dailyId(token.hash, now), text_chars: charCount(input.text), redacted_excerpt: blockedExcerpt(input.text),
+        category: input.category, place: input.place, board: input.board, author_daily_id: await dailyIdOf(token, now), text_chars: charCount(input.text), redacted_excerpt: blockedExcerpt(input.text),
       },
     }, now, { staffExcept: token.id });
   });

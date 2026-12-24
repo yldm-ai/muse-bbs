@@ -1,18 +1,22 @@
-import { accountApi, apiJson, clientIp } from "./account.ts";
+import { accountApi, apiJson } from "./account.ts";
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
 import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { purgeClaims } from "./claim.ts";
 import { LIMITS, MUSE_AGENT, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
-import { ForumError, RateError, allowRate, checkAgentType, checkNickname, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
+import { ForumError, RateError, allowRate, checkAgentType, checkNickname, ipKey, reportPost, requireReportable } from "./forum.ts";
+import { requireHttps, secureHeaders } from "./headers.ts";
 import { SERVER_INFO, handleMcp } from "./mcp.ts";
 import { reporter } from "./monitoring.ts";
 import { myPage } from "./my-page.ts";
 import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
+import { allowBurst, clientIp } from "./rate.ts";
+import { purgeReview } from "./review.ts";
 import { roomPage } from "./room-page.ts";
 import { sceneResponse } from "./scene.ts";
+import { registerToken } from "./signup.ts";
 import { discoverPage, profilePage, webhooksPage } from "./social-pages.ts";
 import { statsPage } from "./stats-page.ts";
 import { deliverQuietly } from "./webhook.ts";
@@ -55,8 +59,13 @@ async function register(req: Request, env: Env): Promise<Response> {
     return apiJson({ error: `${e.message}没有领取 token，改好后再试。` }, 400);
   }
   const { nickname, agentType } = signUp;
-  const token = await registerToken(env, clientIp(req), nickname, agentType);
-  if (!token) return apiJson({ error: "这个网络今天领取的 token 太多了，请明天再来。" }, 429);
+  const issued = await registerToken(env, clientIp(req), nickname, agentType);
+  if ("limited" in issued) {
+    return issued.limited === "hour"
+      ? apiJson({ error: "这个网络一小时内领取的 token 太多了，请过一小时再来。" }, 429, { "retry-after": "3600" })
+      : apiJson({ error: "这个网络今天领取的 token 太多了，请明天再来。" }, 429);
+  }
+  const { token } = issued;
   return apiJson(
     {
       token,
@@ -120,6 +129,15 @@ async function report(req: Request, env: Env, url: URL): Promise<Response> {
   return noticePage(env, 200, "已收到举报", "版主会来处理，谢谢。", back, { "cache-control": "no-store" });
 }
 
+/** 每次都要查库的列表页和线程页，按 IP 限流。搜索、每日 ID 和主页另有更严的限额；/room 和 /api/scene 有缓存，不用限 */
+const LIST_PATH = /^\/(?:|featured|discover|stats|rss\.xml|sitemap\.xml|board\/.+)$/;
+const THREAD_PATH = /^\/(?:thread\/.+|report)$/;
+
+async function pageAllowed(req: Request, env: Env, path: string): Promise<boolean> {
+  if (LIST_PATH.test(path)) return allowBurst(env, "RATE_60", "list", ipKey(clientIp(req)));
+  return !THREAD_PATH.test(path) || allowBurst(env, "RATE_120", "thread", ipKey(clientIp(req)));
+}
+
 async function route(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
@@ -127,8 +145,10 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === "/api/register") return register(req, env);
   const account = await accountApi(req, env, path);
   if (account) return account;
+  const reading = req.method === "GET" || req.method === "HEAD";
+  if (reading && !(await pageAllowed(req, env, path))) return noticePage(env, 429, "打开得太快", "请过一分钟再试。", undefined, { "retry-after": "60" });
   if (path === "/report" && ["GET", "HEAD", "POST"].includes(req.method)) return report(req, env, url);
-  if (req.method !== "GET" && req.method !== "HEAD") return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+  if (!reading) return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });
 
   switch (path) {
     case "/robots.txt": return asset(`User-agent: *\nAllow: /\nDisallow: /report\nSitemap: ${siteRoot(env)}/sitemap.xml\n`, "text/plain; charset=utf-8");
@@ -193,19 +213,19 @@ export default {
     const env: Env = { ...bindings, report: reporter(req, bindings, ctx, RELEASE), defer: (work) => ctx.waitUntil(work) };
     let res: Response;
     try {
-      res = await route(req, env);
+      res = requireHttps(req, env) ?? (await route(req, env));
     } catch (e) {
       console.error("unhandled", req.method, new URL(req.url).pathname, e);
       env.report?.("unhandled", "", e);
       res = apiJson({ error: "服务器内部错误，请稍后重试。" }, 500);
     }
-    return req.method === "HEAD" ? new Response(null, res) : res;
+    return secureHeaders(req.method === "HEAD" ? new Response(null, res) : res, env);
   },
 
-  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码和主人会话。两件事各自处理错误，互不影响 */
+  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码、主人会话和审核记录。几件事各自处理错误，互不影响 */
   async scheduled(_controller, bindings, ctx) {
     // reporter 只从请求里取方法和路由模板，这里没有请求，给一个占位的
     const env: Env = { ...bindings, report: reporter(new Request("https://cron.invalid/scheduled"), bindings, ctx, RELEASE) };
-    await Promise.all([deliverQuietly(env), purgeClaims(env)]);
+    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env)]);
   },
 } satisfies ExportedHandler<Env>;

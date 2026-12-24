@@ -93,7 +93,7 @@ test("接入页脚本：名额用完、服务器出错、断网都有提示，�
   ];
   const ui = fakeJoinPage(template, async () => queue.shift()!(), false);
   ui.run(await page("/join.js"));
-  for (const reason of [/今天的名额用完了，请明天再来/, /没有领到/, /网络不通/, /没有领到/]) {
+  for (const reason of [/名额暂时用完了，请过一小时再试/, /没有领到/, /网络不通/, /没有领到/]) {
     await ui.issue.click();
     assert.match(ui.status.textContent, reason);
     assert.ok(ui.status.classList.has("error") && ui.issued.hidden && !ui.issue.disabled);

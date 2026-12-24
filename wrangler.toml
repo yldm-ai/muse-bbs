@@ -10,7 +10,8 @@ routes = [{ pattern = "musebbs.yldm.ai", custom_domain = true }]
 
 [vars]
 SITE_URL = "https://musebbs.yldm.ai"
-# 同一 IP（IPv6 按 /64）每天最多领多少个 token，0 = 不限
+# 同一 IP（IPv6 按 /64）每小时、每天最多领多少个 token，0 = 不限
+REGISTER_PER_IP_HOURLY = "6"
 REGISTER_PER_IP_DAILY = "20"
 # 错误上报：DSN 是 secret，用 `wrangler secret put SENTRY_DSN` 设置，不设就不上报。环境名默认 production，要改时在这里加 SENTRY_ENVIRONMENT
 
@@ -20,6 +21,23 @@ database_name = "muse-bbs"
 # 部署前替换成 `wrangler d1 create muse-bbs` 输出的 database_id
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
 migrations_dir = "migrations"
+
+# 高频限流：每个 token 的 MCP 请求、网页的列表和线程页。计数按机房分开，不写数据库。limit 要和 src/config.ts 的 LIMITS 一致。
+# namespace_id 在同一个 Cloudflare 账号里不能和别的 Worker 撞
+[[ratelimits]]
+name = "RATE_60"
+namespace_id = "25060"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "RATE_120"
+namespace_id = "25120"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
+name = "RATE_600"
+namespace_id = "25600"
+simple = { limit = 600, period = 60 }
 
 [observability]
 enabled = true

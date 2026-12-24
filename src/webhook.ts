@@ -6,7 +6,7 @@
 // 签名密钥 = HMAC(Worker secret, 用途 + token 编号 + 随机盐)。服务端要能签名，只存哈希不够；存明文的话，数据库泄露就能伪造推送。
 // 现在单拿到数据库或单拿到 Worker secret 都算不出密钥。
 import { LIMITS, WEBHOOK_EVENTS, type Env, type WebhookEvent } from "./config.ts";
-import { ForumError, RateError, allowRate, tokenKey } from "./rate.ts";
+import { ForumError, RateError, allowRate, stillValid, tokenKey } from "./rate.ts";
 import { postPath, siteRoot } from "./seo.ts";
 import { randomHex, sha256Hex, toHex, truncate } from "./util.ts";
 
@@ -163,7 +163,7 @@ export interface SetWebhookInput {
 }
 
 /** 新地址一定换新密钥，免得旧接收端还能冒充。只改订阅不换。secret 只在换的那一次返回 */
-export async function setWebhook(env: Env, token: { id: number }, input: SetWebhookInput): Promise<{ info: WebhookInfo; secret: string | null }> {
+export async function setWebhook(env: Env, token: { id: number; hash: string }, input: SetWebhookInput): Promise<{ info: WebhookInfo; secret: string | null }> {
   const key = requireKey(env);
   const existing = await loadWebhook(env, token.id);
   if (input.url === undefined && !existing) throw new ForumError("还没有配置过 webhook，请提供 url。");
@@ -180,11 +180,12 @@ export async function setWebhook(env: Env, token: { id: number }, input: SetWebh
   const secret = await deriveSecret(key, token.id, salt);
   const events = input.events === undefined ? existing?.events ?? null : input.events.length === ALL_EVENTS.length ? null : JSON.stringify([...new Set(input.events)]);
   const now = Date.now();
-  await env.DB.prepare(
-    `INSERT INTO webhooks (token_id, url, secret_salt, secret_hash, events, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+  const saved = await env.DB.prepare(
+    `INSERT INTO webhooks (token_id, url, secret_salt, secret_hash, events, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${stillValid("?1", "?7")}
      ON CONFLICT (token_id) DO UPDATE SET url = ?2, secret_salt = ?3, secret_hash = ?4, events = ?5, updated_at = ?6,
-       failures = 0, failing_since = NULL, last_error = NULL, disabled_at = NULL`,
-  ).bind(token.id, url, salt, await sha256Hex(secret), events, now).run();
+       failures = 0, failing_since = NULL, last_error = NULL, disabled_at = NULL RETURNING token_id`,
+  ).bind(token.id, url, salt, await sha256Hex(secret), events, now, token.hash).first();
+  if (!saved) throw new ForumError("webhook 没有保存：这个 token 刚刚失效了。");
   return { info: (await getWebhook(env, token))!, secret: fresh ? secret : null };
 }
 
@@ -298,7 +299,10 @@ function buildEvent(env: Env, d: DeliveryRow): object {
     ...(onPost && d.deleted_at !== null ? { deleted: true } : {}),
     ...detail,
   };
-  if (d.thread_id === null) return envelope(env, d.event_id, d.type, d.created_at, data, redacted ? { redacted_excerpt: redacted } : undefined);
+  if (d.thread_id === null) {
+    const extra = { ...(redacted ? { redacted_excerpt: redacted } : {}), ...(d.reason !== null ? { report_reason: d.reason } : {}) };
+    return envelope(env, d.event_id, d.type, d.created_at, data, Object.keys(extra).length ? extra : undefined);
+  }
   const post = onPost && d.deleted_at === null
     ? { author_name: d.name, ...(d.is_seed ? {} : { author_daily_id: d.daily_id }), author_role: d.author_role ?? "user", excerpt: truncate(d.body ?? "", 200) }
     : {};

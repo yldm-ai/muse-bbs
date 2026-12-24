@@ -95,7 +95,8 @@ export function assignSeats(ids: string[], seats: number): Map<string, number> {
   return placed;
 }
 
-const REPORTED = "EXISTS (SELECT 1 FROM reports r WHERE r.thread_id = p.thread_id AND r.post_number = p.number AND r.status = 'open') AS reported";
+/** 有未处理的举报，或者已经折叠。新号前几帖的待看标记不算 */
+const REPORTED = "(p.folded_at IS NOT NULL OR EXISTS (SELECT 1 FROM reports r WHERE r.thread_id = p.thread_id AND r.post_number = p.number AND r.status = 'open' AND r.priority >= 0)) AS reported";
 // 沿作者索引找第 3 帖就停，不统计全部历史。发帖数和限速一样按发出过的楼层算，跨天也有效。
 const AUTHOR = `k.created_at AS token_created_at, k.revoked_at,
   EXISTS (SELECT 1 FROM posts history WHERE history.token_id = k.id LIMIT 1 OFFSET 2) AS has_three_posts`;

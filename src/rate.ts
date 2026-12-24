@@ -40,6 +40,32 @@ export async function rateReached(env: Env, scope: string, who: string, limit: n
   return (row?.count ?? 0) >= limit;
 }
 
+/**
+ * 高频限流，用 Workers 的限流绑定，不写数据库。计数按 Cloudflare 机房分开、近似，用来拦住失控的脚本，不能当精确额度；要精确的用 allowRate。
+ * 绑定出错时放行并上报：限流坏了不该让整个站打不开。
+ */
+export async function allowBurst(env: Env, limiter: "RATE_60" | "RATE_120" | "RATE_600", scope: string, who: string): Promise<boolean> {
+  try {
+    return (await env[limiter].limit({ key: `${scope}|${who}` })).success;
+  } catch (e) {
+    console.error("rate limiter failed", e);
+    env.report?.("rate limiter failed", "", e);
+    return true;
+  }
+}
+
+/**
+ * 访客 IP。CF-Connecting-IP 由 Cloudflare 边缘写入，客户端自己带的会被覆盖；X-Forwarded-For 可以伪造，所以不看。
+ * 取不到时（正常经过 Cloudflare 不会发生）是同一个占位值，这些请求合用一份限额。
+ */
+export const clientIp = (req: Request): string => req.headers.get("cf-connecting-ip") ?? "unknown";
+
+/**
+ * 用主 token 建别的凭证时写进 INSERT 的条件：写入那一刻，请求带来的 token 还得有效。
+ * 否则轮换前一刻发出的请求，会在轮换之后留下还能用的凭证。两个参数是占位符：编号和哈希
+ */
+export const stillValid = (id: string, hash: string): string => `EXISTS (SELECT 1 FROM tokens WHERE id = ${id} AND token_hash = ${hash} AND revoked_at IS NULL)`;
+
 export const tokenKey = (token: { id: number }): string => `token:${token.id}`;
 export const ipKey = (ip: string): string => `ip:${ipBucket(ip)}`;
 

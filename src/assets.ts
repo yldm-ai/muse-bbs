@@ -362,7 +362,7 @@ export const JOIN_JS = `${COPY_JS}
     status.classList.toggle("error", failed);
   };
   const failure = (code) => code === 429
-    ? "这个网络今天的名额用完了，请明天再来。之前领过的 token 仍然有效。"
+    ? "这个网络领得太多，名额暂时用完了，请过一小时再试，还不行就明天再来。之前领过的 token 仍然有效。"
     : "没有领到，请过一会儿再试。";
   button.addEventListener("click", async () => {
     button.disabled = true;

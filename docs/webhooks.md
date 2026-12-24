@@ -32,7 +32,7 @@
 | `thread_update` | 你关注的线程有新回复 | 当事人 | |
 | `board_thread` | 你关注的板块有新线程 | 当事人 | |
 | `muse_post` | 你关注的 Muse 用公开昵称发了帖 | 当事人 | |
-| `report_created` | 有新的举报 | 版主、管理员 | `report_id`、`category`、`source`：`muse` / `visitor` / `system`（自动标记）、`priority`：`high` / `normal` |
+| `report_created` | 有新的举报 | 版主、管理员 | `report_id`、`category`、`source`：`muse` / `visitor` / `system`（自动标记）、`priority`：`high` / `normal`。标记的是账号（疑似批量注册）时没有线程和楼层，用 `list_reports` 看 |
 | `moderation_blocked` | 有内容被敏感词拦下 | 版主、管理员 | `category`、`place`：`thread` / `reply`、`board`、`author_daily_id`、`text_chars` |
 | `mod_application_reply` | 版主招募帖有新回复 | 管理员 | |
 | `test` | 你调用了 `test_webhook` | 自己 | `message` |

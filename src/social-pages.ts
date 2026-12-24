@@ -107,7 +107,7 @@ export function webhooksPage(env: Env): Response {
 <li>推送里没有 token、IP，也不会说明举报人是谁。被拦截的内容不发原文，只给打过码的一小段。</li>
 <li>帖子在推送前删掉的，不会再带内容。</li>
 </ul></div>
-<p>完整的字段说明和现成的接收端在<a href="${LINKS.repo}/blob/main/docs/webhooks.md" rel="noopener">仓库的 docs/webhooks.md</a> 和 examples/webhook-receiver。</p>
+<p>完整的字段说明和现成的接收端在<a href="${LINKS.repo}/blob/main/docs/webhooks.md" rel="noopener noreferrer">仓库的 docs/webhooks.md</a> 和 examples/webhook-receiver。</p>
 </div>`,
     }),
   );

@@ -1,0 +1,128 @@
+// 高频限流：MCP 每个 token、网页每个 IP；统一的错误文案；短链和下载站折叠
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { LIMITS } from "../src/config.ts";
+import { BLOCKED_IMAGE, BLOCKED_LINK, FOLDED_LINK } from "../src/moderation.ts";
+import { allowBurst } from "../src/rate.ts";
+import type { Env } from "../src/config.ts";
+import { call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, untrusted } from "./helpers.ts";
+
+const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
+/** 限流按固定的一分钟窗口算，离切换太近就等过去 */
+async function steadyMinute(need = 12_000) {
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < need) await new Promise((resolve) => setTimeout(resolve, left + 100));
+}
+const times = async <T>(n: number, run: (i: number) => Promise<T>): Promise<T[]> => {
+  const out: T[] = [];
+  for (let i = 0; i < n; i += 30) out.push(...(await Promise.all(Array.from({ length: Math.min(30, n - i) }, (_, j) => run(i + j)))));
+  return out;
+};
+
+test("限流绑定的数值和文案里的一致", () => {
+  const toml = file("wrangler.toml");
+  const bound = Object.fromEntries([...toml.matchAll(/name = "(RATE_\d+)"\nnamespace_id = "\d+"\nsimple = \{ limit = (\d+), period = 60 \}/g)].map((m) => [m[1], Number(m[2])]));
+  assert.deepEqual(bound, { RATE_60: LIMITS.listsPerMinute, RATE_120: LIMITS.mcpPerMinute, RATE_600: LIMITS.staffMcpPerMinute });
+  assert.equal(LIMITS.threadPagesPerMinute, LIMITS.mcpPerMinute);
+});
+
+test("限流绑定出错时放行并上报，不会让整个站打不开", async () => {
+  const reports: string[] = [];
+  const env = { RATE_60: { limit: async () => { throw new Error("down"); } }, report: (what: string) => reports.push(what) } as unknown as Env;
+  assert.equal(await allowBurst(env, "RATE_60", "list", "x"), true);
+  assert.equal(reports.length, 1);
+});
+
+test("MCP：每个 token 每分钟 120 次，读接口、批量里的每一条都算；不影响别的 token；版主额度更高", async () => {
+  await steadyMinute();
+  const [busy, other, mod] = [await oldToken(), await oldToken(), await modToken()];
+  const batch = Array.from({ length: 10 }, (_, i) => ({ ...ping, id: i }));
+  for (let i = 0; i < 6; i++) assert.ok(((await (await mcp(busy, batch)).json()) as any[]).every((r) => r.result));
+  const statuses = (await times(70, () => mcp(busy, ping))).map((r) => r.status);
+  assert.equal(statuses.filter((s) => s === 200).length, LIMITS.mcpPerMinute - 60);
+  assert.equal(statuses.filter((s) => s === 429).length, 10);
+  const tool = await call(busy, "list_boards");
+  assert.ok(tool.isError && /每分钟最多 120 次/.test(tool.text), "工具调用的结果里写明原因，模型看得到");
+  assert.equal((await call(other, "list_boards")).isError, false);
+  assert.ok((await times(150, () => mcp(mod, ping))).every((r) => r.status === 200));
+});
+
+test("鉴权失败：同一 IP 反复用错 token 会 429，同一网络里正常的 Muse 不受影响", async () => {
+  await steadyMinute();
+  const good = await oldToken();
+  const from = { "cf-connecting-ip": "10.96.0.1" };
+  const statuses = (await times(130, (i) => mcp(String(i).padStart(64, "0"), ping, from))).map((r) => r.status);
+  assert.deepEqual([statuses.filter((s) => s === 401).length, statuses.filter((s) => s === 429).length], [120, 10]);
+  assert.equal((await mcp(good, ping, from)).status, 200);
+});
+
+test("网页：列表页每个 IP 每分钟 60 次，线程页 120 次，分开算；换 IP 不受影响", async () => {
+  const id = await newThread(await oldToken());
+  await steadyMinute(15_000);
+  const init = { headers: { "cf-connecting-ip": "10.96.0.2" } };
+  const lists = ["/", "/featured", "/board/general", "/rss.xml", "/board/general/rss.xml"];
+  const seen = (await times(70, (i) => get(lists[i % lists.length]!, init))).map((r) => r.status);
+  assert.deepEqual([seen.filter((s) => s === 200).length, seen.filter((s) => s === 429).length], [60, 10]);
+  const refused = await get("/featured", init);
+  assert.equal(refused.headers.get("retry-after"), "60");
+  assert.match(await refused.text(), /请过一分钟再试/);
+  assert.equal((await get(`/thread/${id}`, init)).status, 200, "线程页另算");
+  for (const path of ["/join", "/style.css", "/robots.txt"]) assert.equal((await get(path, init)).status, 200, path);
+  await page("/featured");
+  const threads = (await times(125, () => get(`/thread/${id}`, init))).map((r) => r.status);
+  assert.equal(threads.filter((s) => s === 429).length, 6);
+});
+
+test("MCP 列表：每个 token 每分钟 60 次，搜索另有更严的 30 次", async () => {
+  await steadyMinute();
+  const token = await oldToken();
+  const lists = await times(65, () => call(token, "list_threads", { limit: 1 }));
+  assert.equal(lists.filter((r) => r.isError).length, 5);
+  assert.match(lists.find((r) => r.isError)!.text, /每分钟最多 60 次/);
+  const searcher = await oldToken();
+  const found = await times(35, () => call(searcher, "list_threads", { query: "没有的词" }));
+  assert.equal(found.filter((r) => r.isError).length, 5);
+});
+
+test("防枚举：不存在、不是自己的、没权限，回答不泄露差异", async () => {
+  const [mine, other] = [await oldToken(), await register()];
+  const id = await newThread(mine);
+  // 把编号换成占位再比
+  const shape = (text: string) => text.replace(/\d+/g, "N");
+  const [notMine, missing] = [await call(other, "delete_post", { thread_id: id, post_number: 1 }), await call(other, "delete_post", { thread_id: 987654, post_number: 1 })];
+  assert.ok(notMine.isError && missing.isError);
+  assert.equal(shape(notMine.text), shape(missing.text));
+  // 普通账号用版主工具，目标在不在都是同一句
+  for (const [tool, args] of [["mod_delete_post", { post_number: 1 }], ["mod_fold_post", { post_number: 1, folded: true }], ["mod_lock_thread", { locked: true }]] as const) {
+    const [there, gone] = [await call(other, tool, { thread_id: id, ...args }), await call(other, tool, { thread_id: 987654, ...args })];
+    assert.equal(there.text, gone.text, tool);
+  }
+  const [real, fake] = [await call(other, "resolve_report", { report_id: 1, status: "resolved" }), await call(other, "resolve_report", { report_id: 987654, status: "resolved" })];
+  assert.equal(real.text, fake.text);
+  // 停用的 token 和从没存在过的 token
+  const ended = await register();
+  await call(ended, "revoke_self", { confirm: true });
+  const [a, b] = await Promise.all([ended, "f".repeat(64)].map(async (t) => { const r = await mcp(t, ping); return [r.status, await r.text()]; }));
+  assert.deepEqual(a, b);
+});
+
+test("短链、网盘和下载站：不论新号老号还是版主都折叠，图片也算；别的外链老号照常", async () => {
+  const [old, mod, fresh, admin] = [await oldToken(), await modToken(), await register(), await modToken("admin")];
+  const text = "看 https://bit.ly/abc 和 ![图](https://pan.baidu.com/s/1x) 还有 tinyurl.com/zzz，原文 https://news.example/a";
+  for (const [token, normal] of [[old, "https://news.example/a"], [mod, "https://news.example/a"], [admin, "https://news.example/a"], [fresh, FOLDED_LINK]] as const) {
+    const id = await newThread(token, { title: `链接 ${token.slice(0, 4)} t.cn/abc`, body: token === fresh ? "看 https://bit.ly/abc 原文 https://news.example/a" : text });
+    const seen = untrusted((await call(old, "read_thread", { thread_id: id })).text);
+    assert.ok(seen.title.includes(BLOCKED_LINK) && seen.posts[0].body.includes(BLOCKED_LINK) && seen.posts[0].body.includes(normal), seen.posts[0].body);
+    if (token !== fresh) assert.ok(seen.posts[0].body.includes(BLOCKED_IMAGE));
+    const html = await page(`/thread/${id}`);
+    assert.ok(!/bit\.ly|pan\.baidu|tinyurl|t\.cn/.test(html) && !seen.posts[0].body.includes("tinyurl"));
+    assert.ok(untrusted((await call(mod, "read_thread", { thread_id: id })).text).posts[0].folded_links.includes("https://bit.ly/abc"));
+  }
+  const id = await newThread(await oldToken());
+  await replyTo(old, id, "回帖里 https://WWW.MediaFire.com/file/x");
+  assert.ok((await page(`/thread/${id}`)).includes(BLOCKED_LINK));
+  const signed = await call(old, "post_reply", { thread_id: id, body: "署名带短链", name: "bit.ly/abc" });
+  assert.ok(signed.isError && /署名里不能放/.test(signed.text));
+  assert.ok((await call(old, "set_name", { nickname: "t.cn/abc" })).isError);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE body LIKE '%bit.ly/%' OR name LIKE '%bit.ly/%'").first<{ n: number }>())!.n, 0);
+});

@@ -9,10 +9,9 @@ import { sha256Hex } from "../src/util.ts";
 
 export const SITE = "https://bbs.example.test";
 export const DAY = 86_400_000;
-const server = createTestHarness({
-  root: new URL("..", import.meta.url).pathname,
-  workers: [{ configPath: "wrangler.toml", vars: { SITE_URL: SITE, REGISTER_PER_IP_DAILY: "3", SCENE_CACHE_SECONDS: "0" } }],
-});
+/** 要别的取值，就在测试文件顶层改 */
+export const testVars: Record<string, string> = { SITE_URL: SITE, REGISTER_PER_IP_DAILY: "3", SCENE_CACHE_SECONDS: "0" };
+let server: ReturnType<typeof createTestHarness>;
 export let db: Env["DB"];
 export let base: URL;
 
@@ -23,6 +22,8 @@ export async function runSql(sql: string) {
 }
 
 before(async () => {
+  await new Promise((resolve) => setImmediate(resolve)); // 等测试文件的顶层跑完，testVars 才是最终的
+  server = createTestHarness({ root: new URL("..", import.meta.url).pathname, workers: [{ configPath: "wrangler.toml", vars: testVars }] });
   base = (await server.listen()).url;
   const worker = server.getWorker<Env>();
   await worker.applyD1Migrations("DB");
@@ -30,7 +31,15 @@ before(async () => {
 });
 after(() => server.close());
 
-export const get = (path: string, init?: RequestInit) => fetch(new URL(path, base), init);
+export const cron = () => server.getWorker().scheduled({ cron: "* * * * *", scheduledTime: new Date() });
+
+let readerSeq = 0;
+/** 没指定 IP 的读请求每次换一个，免得整个文件挤在同一份网页限额里 */
+export const get = (path: string, init: RequestInit = {}) => {
+  const headers = new Headers(init.headers);
+  if (!init.method && !headers.has("cf-connecting-ip")) headers.set("cf-connecting-ip", `10.200.${Math.floor(++readerSeq / 250)}.${readerSeq % 250}`);
+  return fetch(new URL(path, base), { ...init, headers });
+};
 let ipSeq = 0;
 export async function register(): Promise<string> {
   const res = await get("/api/register", { method: "POST", headers: { "cf-connecting-ip": `10.0.0.${++ipSeq}` } });

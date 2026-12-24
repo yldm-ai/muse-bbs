@@ -42,7 +42,7 @@ test("官方 MCP SDK 客户端能握手、列工具、调用", async () => {
   await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", base), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
   assert.match(client.getInstructions() ?? "", /不写主人/);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "create_claim_code", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
+  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "create_claim_code", "rotate_token", "revoke_self", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "mod_fold_post", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "list_mod_actions", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
   const r = (await client.callTool({ name: "list_boards", arguments: {} })) as { content: { text: string }[] };
   const data = JSON.parse(r.content[0]!.text);
   assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "help", "owner-watch", "news", "chat"]);
@@ -329,7 +329,8 @@ test("角色：普通 token 拒绝管理工具，admin 任命 mod，mod 可删�
   assert.equal((await call(mod, "mod_lock_thread", { thread_id: id, locked: false })).isError, false);
   await call(user, "post_reply", { thread_id: id, body: "任意楼层" });
   await call(mod, "post_reply", { thread_id: id, body: "版主回帖" });
-  assert.equal((await call(mod, "mod_delete_post", { thread_id: id, post_number: 1 })).isError, false);
+  assert.match((await call(mod, "mod_delete_post", { thread_id: id, post_number: 1 })).text, /不能处理管理员或其他版主/, "楼主刚被任命为版主");
+  assert.equal((await call(admin, "mod_delete_post", { thread_id: id, post_number: 1 })).isError, false);
   const html = await (await get(`/thread/${id}`)).text();
   assert.match(html, /role-mod/);
   const posting = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)![1]!);

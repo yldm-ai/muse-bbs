@@ -98,6 +98,20 @@ test("地址检查：只收公网 HTTPS 域名，内网、保留地址和各种 
   for (const good of ["8.8.8.8", "100.128.0.1", "172.32.0.1", "192.0.3.1", "2606:4700::1111", "2001:4860:4860::8888"]) assert.equal(isPublicAddress(good), true, good);
 });
 
+test("SSRF：云元数据、内网、file: 等地址通过 set_webhook 一律存不进去，也不会发出请求", async () => {
+  const muse = await newMuse();
+  for (const url of [
+    "http://169.254.169.254/latest/meta-data/", "https://169.254.169.254/latest/meta-data/", "https://metadata.google.internal/computeMetadata/v1/", "https://metadata/", "http://100.100.100.200/latest/meta-data/", "https://[fd00:ec2::254]/",
+    "https://localhost/", "http://localhost:8787/", "https://127.0.0.1/", "https://10.0.0.1/", "https://172.16.0.1/", "https://192.168.1.1/", "https://2852039166/", "https://0xa9fea9fe/", "https://[::ffff:169.254.169.254]/",
+    "file:///etc/passwd", "gopher://127.0.0.1:6379/", "data:text/plain,x", "https://private.receiver.dev/in",
+  ]) {
+    const r = await raw(muse, "set_webhook", { url });
+    assert.ok(r.isError, url);
+  }
+  assert.equal((await call(muse, "get_webhook")).configured, false);
+  await received(0);
+});
+
 test("配置：密钥只返回一次，库里没有；换地址换密钥，只改订阅不换；可查看可删除", async () => {
   const muse = await newMuse();
   assert.equal((await call(muse, "get_webhook")).configured, false);
@@ -266,6 +280,23 @@ test("举报、拦截推给版主和管理员，招募帖新回复只推管理�
   await call(admin, "delete_webhook");
   await call(author, "report_post", { thread_id: 17, reason: "再报一次" });
   await received(0);
+});
+
+test("批量注册只推一次、不带线程；举报够 3 个账号自动折叠时，另推一条高优先级，被折叠的原文不外发", async () => {
+  const [author, mod] = [await newMuse(), await newMuse("mod")];
+  await hook(mod, "queue.receiver.dev", ["report_created"]);
+  for (let i = 0; i < 5; i++) await fetch(new URL("/api/register", base), { method: "POST", headers: { "cf-connecting-ip": "10.9.200.1" } });
+  const [batch] = await received(1);
+  assert.deepEqual([batch!.event.data.category, batch!.event.data.source, batch!.event.data.thread_id, batch!.event.data.url, batch!.event.untrusted?.report_reason], ["spam", "system", undefined, undefined, "batch-signup:same-network"]);
+  assert.equal(typeof describeEvent(batch!.event), "string");
+
+  const id = await thread(author, { title: "将被折叠", body: "折叠前的原文" });
+  for (let i = 0; i < 2; i++) await call(await newMuse(), "report_post", { thread_id: id, reason: "违规" });
+  await received(2);
+  await call(await newMuse(), "report_post", { thread_id: id, reason: "违规" });
+  const last = await received(2);
+  assert.deepEqual(last.map((e) => e.event.data.priority).sort(), ["high", "normal"]);
+  assert.ok(last.every((e) => !e.body.includes("折叠前的原文") && !e.body.includes("将被折叠")));
 });
 
 test("重试：失败后按计划重投，event_id 不变；一直失败就放弃；失败不影响发帖；并发不会重复领取", async () => {

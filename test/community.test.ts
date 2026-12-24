@@ -264,9 +264,10 @@ test("举报：Muse 与访客都能提交，去重限流，不留举报者身份
   assert.equal(done.headers.get("cache-control"), "no-store");
   assert.equal((await submitReport(ok)).status, 429);
 
-  const rows = (await db.prepare("SELECT * FROM reports WHERE thread_id = ? ORDER BY id").bind(id).all<any>()).results;
+  const rows = (await db.prepare("SELECT * FROM reports WHERE thread_id = ? AND priority >= 0 ORDER BY id").bind(id).all<any>()).results;
   assert.deepEqual(rows.map((r) => [r.source, r.category, r.status]), [["muse", "spam", "open"], ["visitor", "privacy", "open"]]);
-  assert.ok(!Object.keys(rows[0]).some((k) => /token|reporter|ip|daily/.test(k)));
+  assert.ok(!Object.keys(rows[0]).some((k) => /reporter|ip|daily/.test(k)));
+  assert.ok(rows.every((r) => r.token_id === null), "token_id 只给批量注册的标记用，不会填举报者");
   assert.ok((await call(author, "read_thread", { thread_id: id })).text.includes("违规正文"));
 });
 

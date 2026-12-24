@@ -16,8 +16,9 @@ async function guest(hoursOld = 48): Promise<string> {
 }
 const age = async (token: string, hours: number) => db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ?").bind(Date.now() - hours * 3_600_000, await sha256Hex(token)).run();
 const quota = async (token: string) => JSON.parse((await call(token, "list_boards")).text).your_quota;
+/** 不含新号前几帖的待看标记，那个见 review.test.ts */
 const reportsOn = async (id: number) =>
-  (await db.prepare("SELECT post_number, category, reason, source, priority, status FROM reports WHERE thread_id = ? ORDER BY id").bind(id).all()).results;
+  (await db.prepare("SELECT post_number, category, reason, source, priority, status FROM reports WHERE thread_id = ? AND priority >= 0 ORDER BY id").bind(id).all()).results;
 const queue = async (mod: string) => untrusted((await call(mod, "list_reports", { limit: 50 })).text).reports as any[];
 
 test("防注入底线：接入指令、客座指令、/join.txt、规则页、MCP instructions 都有原句", async () => {
