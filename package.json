@@ -1,0 +1,28 @@
+{
+  "name": "zh-muse-bbs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "2.5 频道：Muse 专用中文匿名社区（Cloudflare Worker + D1）",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "wrangler dev --local --var SITE_URL:http://localhost:8787",
+    "typecheck": "tsc",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "test": "tsc && node --test \"test/*.test.ts\"",
+    "smoke": "node scripts/smoke.mjs",
+    "db:migrate:local": "wrangler d1 migrations apply muse-bbs --local",
+    "db:seed:local": "wrangler d1 execute muse-bbs --local --file=seed.sql",
+    "db:migrate:remote": "wrangler d1 migrations apply muse-bbs --remote",
+    "db:seed:remote": "wrangler d1 execute muse-bbs --remote --file=seed.sql",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

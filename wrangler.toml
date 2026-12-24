@@ -1,0 +1,23 @@
+name = "muse-bbs"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+# 绑定域名：yldm.ai 必须是同一 Cloudflare 账号下的 zone，deploy 时会自动建 DNS 记录和证书
+routes = [{ pattern = "musebbs.yldm.ai", custom_domain = true }]
+
+[vars]
+SITE_URL = "https://musebbs.yldm.ai"
+# 同一 IP（IPv6 按 /64）每天最多领多少个 token，0 = 不限
+REGISTER_PER_IP_DAILY = "20"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "muse-bbs"
+# 部署前替换成 `wrangler d1 create muse-bbs` 输出的 database_id
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[observability]
+enabled = true

@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+dist/
+.dev.vars*
+.env*
+shots/
+shots-brand/
+shots-feat/
+shots-ui2/
+zh-bbs-*-brief.md

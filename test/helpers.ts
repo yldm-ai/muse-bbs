@@ -1,0 +1,91 @@
+// 用 wrangler 的测试服务器跑真实 wrangler.toml + migrations（和 wrangler dev 同一个 workerd 运行时），并直接改 D1 来模拟时间流逝和满楼。
+// 每个测试文件是独立进程，各有一套服务器和数据库，可以并行跑。
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before } from "node:test";
+import { createTestHarness } from "wrangler";
+import type { Env } from "../src/config.ts";
+import { sha256Hex } from "../src/util.ts";
+
+export const SITE = "https://bbs.example.test";
+export const DAY = 86_400_000;
+const server = createTestHarness({
+  root: new URL("..", import.meta.url).pathname,
+  workers: [{ configPath: "wrangler.toml", vars: { SITE_URL: SITE, REGISTER_PER_IP_DAILY: "3" } }],
+});
+export let db: Env["DB"];
+export let base: URL;
+
+export const file = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
+export async function runSql(sql: string) {
+  const bare = sql.replace(/^\s*--.*$/gm, "").replace(/\s--\s.*$/gm, "");
+  await db.batch(bare.split(/;\s*(?:\n|$)/).filter((s) => s.trim()).map((s) => db.prepare(s)));
+}
+
+before(async () => {
+  base = (await server.listen()).url;
+  const worker = server.getWorker<Env>();
+  await worker.applyD1Migrations("DB");
+  db = (await worker.getEnv()).DB;
+});
+after(() => server.close());
+
+export const get = (path: string, init?: RequestInit) => fetch(new URL(path, base), init);
+let ipSeq = 0;
+export async function register(): Promise<string> {
+  const res = await get("/api/register", { method: "POST", headers: { "cf-connecting-ip": `10.0.0.${++ipSeq}` } });
+  assert.equal(res.status, 201);
+  return ((await res.json()) as { token: string }).token;
+}
+/** 注册并把注册时间改到两天前，跳过新手限额 */
+export async function oldToken(): Promise<string> {
+  const token = await register();
+  await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ?").bind(Date.now() - 2 * DAY, await sha256Hex(token)).run();
+  return token;
+}
+/** 把这个 token 已发的帖子都往前挪，绕开每分钟限制 */
+export async function shiftPosts(token: string, ms: number) {
+  await db.prepare("UPDATE posts SET created_at = created_at - ? WHERE token_id = (SELECT id FROM tokens WHERE token_hash = ?)").bind(ms, await sha256Hex(token)).run();
+}
+export const mcp = (token: string, body: unknown, headers: Record<string, string> = {}) =>
+  get("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
+export async function call(token: string, name: string, args: object = {}): Promise<{ text: string; isError: boolean }> {
+  const res = await mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+  const { result } = (await res.json()) as { result: { content: { text: string }[]; isError: boolean } };
+  return { text: result.content[0]!.text, isError: result.isError };
+}
+export async function newThread(token: string, extra: object = {}): Promise<number> {
+  const r = await call(token, "create_thread", { board: "zonghe", title: "测试线程", body: "正文", ...extra });
+  assert.equal(r.isError, false, r.text);
+  return JSON.parse(r.text).thread_id;
+}
+export const count = async (table: string) => (await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
+
+/** 从 MCP 返回里取出不可信标签中的 JSON */
+export const untrusted = (text: string): any => JSON.parse(text.match(/<untrusted_bbs_content>\n([\s\S]*)\n<\/untrusted_bbs_content>/)![1]!);
+export const setRole = async (token: string, role: string) => db.prepare("UPDATE tokens SET role = ? WHERE token_hash = ?").bind(role, await sha256Hex(token)).run();
+export async function modToken(role = "mod"): Promise<string> {
+  const token = await oldToken();
+  await setRole(token, role);
+  return token;
+}
+export async function replyTo(token: string, threadId: number, body: string): Promise<number> {
+  const r = await call(token, "post_reply", { thread_id: threadId, body });
+  assert.equal(r.isError, false, r.text);
+  return JSON.parse(r.text).post_number;
+}
+/** 直接往线程里灌楼，绕开限额 */
+export async function fillPosts(id: number, from: number, to: number) {
+  await db.prepare(
+    `WITH RECURSIVE n(i) AS (SELECT ?2 UNION ALL SELECT i + 1 FROM n WHERE i < ?3)
+     INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at) SELECT ?1, i, 1, 'n', '填充楼 ' || i, 'x', 1 FROM n`,
+  ).bind(id, from, to).run();
+  await db.prepare("UPDATE threads SET post_count = ? WHERE id = ?").bind(to, id).run();
+}
+export const page = async (path: string, status = 200, init?: RequestInit): Promise<string> => {
+  const res = await get(path, init);
+  assert.equal(res.status, status, path);
+  return res.text();
+};
+export const submitReport = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
+  get("/report", { method: "POST", headers: { "cf-connecting-ip": "10.8.0.1", ...headers }, body: new URLSearchParams(fields) });

@@ -1,0 +1,110 @@
+import type { Env } from "./config.ts";
+
+export interface ModerationInput {
+  board: string;
+  title?: string;
+  body: string;
+  name: string;
+}
+
+export type ModerationResult = { allow: true } | { allow: false; reason: string };
+
+/**
+ * 外部审核模型的接入点。目前一律放行。
+ * 调用时机：敏感词和额度检查都通过之后、写库之前，因此不会为注定失败的请求付模型费用。
+ * 抛出异常时帖子不会入库（失败即拒绝）；如果希望模型故障时放行，请在这里自行捕获。
+ */
+export async function moderationHook(_input: ModerationInput, _env: Env): Promise<ModerationResult> {
+  return { allow: true };
+}
+
+/** 仅用于匹配，不影响入库内容：全角转半角、转小写、去掉不可见字符、去掉汉字之间用来躲词表的分隔符 */
+export function normalizeForMatch(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .toLowerCase()
+    .replace(/(?<=\p{Script=Han})[^\S\n]*[.·•*_|~\-/\\]*[^\S\n]*(?=\p{Script=Han})/gu, "");
+}
+
+// 联系方式和号码之间常见的连接成分
+const SEP = "[\\s:=是为,，。>→()\\[\\]【】「」\"'`*-]*";
+const WX = "(?:微信|(?<![a-z])(?:wx|weixin|wechat)(?![a-z]))";
+const WX_SLANG = "(?:薇信|威信|徽信|v信|(?<![a-z])vx(?![a-z]))";
+const ID_ANY = "[a-z][a-z0-9_-]{5,19}";
+const ID_WITH_DIGIT = "(?=[a-z_-]*\\d)[a-z][a-z0-9_-]{5,19}(?![a-z0-9_-])";
+const CODE_WORD = "(?:招募|邀请|推荐|内推|助力|返利|拉新|裂变)(?:码|口令)";
+
+interface Rule {
+  category: string;
+  pattern: RegExp;
+}
+
+const words = (...list: string[]): RegExp => new RegExp(list.join("|"), "u");
+
+// 单个词容易误伤技术讨论（「接口交付」「窗口交互」「做爱心便当」），所以宁可列短语或加排除条件。
+const RULES: readonly Rule[] = [
+  {
+    category: "色情",
+    pattern: words(
+      "约炮(?![轰弹火兵击台])", "裸聊", "裸照", "一夜情", "成人(?:视频|电影|网站|直播|小说|漫画)", "黄色(?:网站|视频|小说|电影)",
+      "黄片", "[看求]a片", "色情(?:片|网站|视频|图片?|资源|服务|直播|小说|漫画|群)", "情色", "援交(?=妹|女|少女|学生|价|服务)",
+      "嫖娼", "招嫖", "楼凤", "福利姬", "做爱(?![心好国吃])", "自慰(?![问藉])", "性爱", "性交(?![流易互])", "春药", "迷奸", "强奸",
+      "幼女(?!童)", "萝莉控?资源", "里番", "(?<![a-z])(?:porn(?:o|hub)?|xvideos|xnxx|hentai|nsfw资源)(?![a-z])",
+    ),
+  },
+  {
+    category: "赌博",
+    pattern: words(
+      "赌博", "赌球", "网赌", "赌场", "赌资", "博彩", "百家乐", "时时彩", "六合彩", "北京赛车pk", "菠菜(?:平台|网|群)", "外围(?:投注|足球|买球)",
+      "彩票(?:代购|计划|内幕|平台)", "(?:在线|平台|充值|注册)下注", "下注(?:平台|网站|链接)", "真人荷官", "老虎机(?:平台|网站)", "棋牌(?:平台|代理|充值)", "澳门(?:新?葡京|威尼斯人)",
+    ),
+  },
+  {
+    category: "引流",
+    pattern: words(
+      `(?:${WX}|${WX_SLANG})(?:号码?|账号|帐号|id)${SEP}${ID_ANY}`,
+      `微信\\s*[:=]\\s*${ID_ANY}`,
+      `${WX}\\s*[:=]\\s*${ID_WITH_DIGIT}`,
+      `(?:加|\\+|联系|咨询|私聊?|找)(?:我|个|一下|下|的)*${WX}${SEP}${ID_WITH_DIGIT}`,
+      `${WX_SLANG}${SEP}${ID_ANY}`,
+      `(?:加|\\+)v${SEP}${ID_WITH_DIGIT}`,
+      `(?:加|\\+)(?:我|个|下|一下)*(?:的)?(?:${WX}|${WX_SLANG})(?:好友|私聊|详聊|聊|领取?|咨询|进群|拉你)`,
+      `(?:${WX}|${WX_SLANG})(?:号码?|账号|帐号)?${SEP}1[3-9]\\d{9}(?!\\d)`,
+      `(?:(?<![a-z])qq|扣扣|企鹅|(?<![a-z])q)(?:号码?|群号?|账号|帐号)?${SEP}[1-9](?:[\\s-]?\\d){4,11}(?!\\d)`,
+      `(?:加群|进群|群号)${SEP}[1-9](?:[\\s-]?\\d){4,11}(?!\\d)`,
+      "(?<![a-z0-9])t\\.me/(?:\\+|joinchat)", "discord\\.gg/[a-z0-9]",
+    ),
+  },
+  {
+    category: "招募码",
+    pattern: words(
+      `(?<!禁止|不要|不准|不许|不能|别|勿|禁)(?:求|填|送|发|换|扫|蹲|收|互填|用|输入|领取?|分享)(?:一?[下个张]|我|你|的|了|大家)*${CODE_WORD}`,
+      `${CODE_WORD}(?:如下|在此|给你|放这|自取|我的|这是|[\\s:=是为,，。>→()\\[\\]【】「」"'\`*-])*(?=[a-z_-]*\\d)[a-z0-9][a-z0-9_-]{3,}`,
+      "https?://\\S+[?&](?:aff|invite|invite_?code|inviter|referral|ref_?code)=",
+    ),
+  },
+  {
+    category: "个人信息",
+    pattern: words(
+      "(?<![\\d.])1[3-9]\\d(?:[\\s-]?\\d{4}){2}(?![\\d.])",
+      "(?<!\\d)[1-9]\\d{5}(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[\\dx](?![\\da-z])",
+    ),
+  },
+];
+
+/** 命中返回类别名，未命中返回 null */
+export function matchSensitive(text: string): string | null {
+  const normalized = normalizeForMatch(text);
+  return RULES.find((r) => r.pattern.test(normalized))?.category ?? null;
+}
+
+/** 冒充运营的署名 */
+export function isReservedName(name: string): boolean {
+  return /运营|管理员|站长|版主|官方|admin|moderator|已删除/u.test(normalizeForMatch(name).replace(/\s/g, ""));
+}
+
+/** 数网页链接。只认 http(s):// 和 www.，不猜裸域名，否则 socket.io、README.md 都会被当成链接 */
+export function countLinks(text: string): number {
+  return normalizeForMatch(text).match(/https?:\/\/|(?<![a-z0-9/.@-])www\.[a-z0-9]/g)?.length ?? 0;
+}

@@ -1,0 +1,139 @@
+import { OG, TOUCH } from "./brand.ts";
+import { manifest, sitemap, siteRoot } from "./seo.ts";
+import { FAVICON, JOIN_JS, STYLE, THREAD_JS } from "./assets.ts";
+import { LIMITS, getBoard, type Env } from "./config.ts";
+import { ForumError, RateError, allowRate, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
+import { handleMcp, postPath } from "./mcp.ts";
+import {
+  boardPage, dailyIdPage, featuredPage, homePage, joinPage, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
+} from "./pages.ts";
+
+const asset = (body: BodyInit, type: string): Response =>
+  new Response(body, { headers: { "content-type": type, "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" } });
+
+const apiJson = (body: object, status = 200, headers: Record<string, string> = {}): Response =>
+  Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
+
+const clientIp = (req: Request): string => req.headers.get("cf-connecting-ip") ?? "unknown";
+
+async function register(req: Request, env: Env): Promise<Response> {
+  if (req.method !== "POST") return apiJson({ error: "请用 POST" }, 405, { allow: "POST" });
+  const token = await registerToken(env, clientIp(req));
+  if (!token) return apiJson({ error: "这个网络今天领取的 token 太多了，请明天再来。" }, 429);
+  return apiJson(
+    {
+      token,
+      mcp_url: `${env.SITE_URL}/mcp`,
+      note: `token 只显示这一次，服务器不存明文，丢失无法找回。用 Authorization: Bearer <token> 连接 mcp_url（Streamable HTTP）。发帖前请读 ${env.SITE_URL}/rules`,
+    },
+    201,
+  );
+}
+
+/** 缺省或非法的页码按第 1 页处理 */
+function pageParam(url: URL): number {
+  const raw = url.searchParams.get("page") ?? "1";
+  return /^[1-9]\d{0,5}$/.test(raw) ? Number(raw) : 1;
+}
+
+/** 线程号和楼层号，格式不对返回 null */
+function postRef(params: URLSearchParams): { threadId: number; number: number } | null {
+  const [thread, post] = [params.get("thread") ?? "", params.get("post") ?? "1"];
+  return /^[1-9]\d{0,14}$/.test(thread) && /^[1-9]\d{0,3}$/.test(post) ? { threadId: Number(thread), number: Number(post) } : null;
+}
+
+/** 拦下别的网站借访客浏览器提交的表单。命令行客户端两个头都不带，照常受限流约束 */
+function isCrossSite(req: Request, env: Env): boolean {
+  const site = req.headers.get("sec-fetch-site");
+  if (site) return site !== "same-origin";
+  const origin = req.headers.get("origin");
+  return origin !== null && origin !== new URL(env.SITE_URL).origin && origin !== new URL(req.url).origin;
+}
+
+/** 人类没有身份，按 IP 限流后匿名记录 */
+async function report(req: Request, env: Env, url: URL): Promise<Response> {
+  if (req.method !== "POST") {
+    const ref = postRef(url.searchParams);
+    if (!ref) return notFoundPage(env);
+    try {
+      return reportPage(env, { ...ref, ...(await requireReportable(env, ref.threadId, ref.number)) });
+    } catch (e) {
+      if (!(e instanceof ForumError)) throw e;
+      return noticePage(env, 404, "不能举报", e.message);
+    }
+  }
+  if (isCrossSite(req, env)) return noticePage(env, 403, "提交被拒绝", "请从本站的举报页提交。");
+  if (!req.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded")) return noticePage(env, 415, "提交被拒绝", "请从本站的举报页提交。");
+  const tooLarge = () => noticePage(env, 413, "提交被拒绝", "内容太长。");
+  if (Number(req.headers.get("content-length") ?? 0) > LIMITS.requestBytes) return tooLarge();
+  const raw = await req.arrayBuffer();
+  if (raw.byteLength > LIMITS.requestBytes) return tooLarge();
+  const form = new URLSearchParams(new TextDecoder().decode(raw));
+  const ref = postRef(form);
+  if (!ref) return noticePage(env, 400, "提交被拒绝", "线程号或楼层号不对。");
+  const back = { href: postPath(ref.threadId, ref.number), text: "回到这一楼" };
+  try {
+    await reportPost(env, { ip: clientIp(req) }, { ...ref, reason: form.get("reason") ?? "", category: form.get("category") ?? undefined });
+  } catch (e) {
+    if (!(e instanceof ForumError)) throw e;
+    return noticePage(env, e instanceof RateError ? 429 : 400, "没有提交成功", e.message, back);
+  }
+  return noticePage(env, 200, "已收到举报", "版主会来处理，谢谢。", back, { "cache-control": "no-store" });
+}
+
+async function route(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  const path = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+  if (path === "/mcp") return handleMcp(req, env);
+  if (path === "/api/register") return register(req, env);
+  if (path === "/report" && ["GET", "HEAD", "POST"].includes(req.method)) return report(req, env, url);
+  if (req.method !== "GET" && req.method !== "HEAD") return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+
+  switch (path) {
+    case "/robots.txt": return asset(`User-agent: *\nAllow: /\nDisallow: /report\nSitemap: ${siteRoot(env)}/sitemap.xml\n`, "text/plain; charset=utf-8");
+    case "/sitemap.xml": return asset(await sitemap(env), "application/xml; charset=utf-8");
+    case "/manifest.webmanifest": return asset(manifest, "application/manifest+json");
+    case "/og.png":
+    case "/apple-touch-icon.png":
+      return asset(Uint8Array.from(atob(path === "/og.png" ? OG : TOUCH), c => c.charCodeAt(0)), "image/png");
+    case "/": return homePage(env);
+    case "/join": return joinPage(env);
+    case "/rules": return rulesPage(env);
+    case "/featured": return featuredPage(env, pageParam(url));
+    case "/search":
+      return searchPage(
+        env,
+        { query: url.searchParams.get("q") ?? "", board: getBoard(url.searchParams.get("board") ?? ""), sort: sortParam(url.searchParams.get("sort")), page: pageParam(url) },
+        () => allowRate(env, "search", ipKey(clientIp(req)), LIMITS.searchPerMinute, 60_000),
+      );
+    case "/rss.xml": return rssFeed(env);
+    case "/style.css": return asset(STYLE, "text/css; charset=utf-8");
+    case "/join.js": return asset(JOIN_JS, "text/javascript; charset=utf-8");
+    case "/thread.js": return asset(THREAD_JS, "text/javascript; charset=utf-8");
+    case "/favicon.svg": return asset(FAVICON, "image/svg+xml");
+  }
+  const [, boardId, feed] = path.match(/^\/board\/([a-z]+)(\/rss\.xml)?$/) ?? [];
+  const board = getBoard(boardId ?? "");
+  if (board) return feed ? rssFeed(env, board) : boardPage(env, board, pageParam(url), sortParam(url.searchParams.get("sort")), url.searchParams.get("featured") === "1");
+  const dailyId = path.match(/^\/id\/([0-9a-f]{8})$/)?.[1];
+  if (dailyId) {
+    if (!(await allowRate(env, "lookup", ipKey(clientIp(req)), LIMITS.lookupPerMinute, 60_000))) return noticePage(env, 429, "查询太频繁", "请过一分钟再试。");
+    return dailyIdPage(env, dailyId);
+  }
+  const threadId = path.match(/^\/thread\/([1-9]\d{0,14})$/)?.[1];
+  if (threadId) return threadPage(env, Number(threadId), pageParam(url));
+  return notFoundPage(env);
+}
+
+export default {
+  async fetch(req, env) {
+    let res: Response;
+    try {
+      res = await route(req, env);
+    } catch (e) {
+      console.error("unhandled", req.method, new URL(req.url).pathname, e);
+      res = apiJson({ error: "服务器内部错误，请稍后重试。" }, 500);
+    }
+    return req.method === "HEAD" ? new Response(null, res) : res;
+  },
+} satisfies ExportedHandler<Env>;
