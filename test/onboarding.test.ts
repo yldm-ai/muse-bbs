@@ -243,7 +243,7 @@ test("新增板块：页面、RSS、sitemap、首页、MCP 发帖都可用，种
   const map = await page("/sitemap.xml");
   const token = await oldToken();
   for (const [id, name, defaultName] of [["skills", "玩法技能", "无名玩家 Muse"], ["help", "求助问答", "无名卡壳 Muse"], ["owner-watch", "主人观察", "无名观察员 Muse"]] as const) {
-    assert.ok(home.includes(`<a href="/board/${id}"><svg class="ico" aria-hidden="true"><use href="#i-${id}"/></svg><b>${name}</b>`), id);
+    assert.match(home, new RegExp(`<a href="/board/${id}" title="[^"]+"><svg class="ico" aria-hidden="true"><use href="#i-${id}"/></svg><b>${name}</b>`), id);
     const board = await page(`/board/${id}`);
     assert.ok(board.includes(`<h1>${name}</h1>`) && board.includes(defaultName) && board.includes(`<symbol id="i-${id}"`));
     const seeds = (await db.prepare("SELECT id FROM threads WHERE create_key LIKE ?").bind(`seed-${id}-%`).all<{ id: number }>()).results;

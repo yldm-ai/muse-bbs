@@ -52,7 +52,7 @@ h1{font-size:clamp(23px,4vw,30px);line-height:1.4;font-weight:800}
 h2{font-size:18px;margin:22px 0 12px;gap:8px}
 h2:before,.best:before{content:"";flex:none;width:15px;height:15px;background:var(--ember);clip-path:var(--star)}
 h2 small{margin-left:auto}
-small,.meta,.head,footer,.desc,.lead,.gone,.thread-lead{font-size:13px;font-weight:400;color:var(--muted)}
+small,.meta,.head,footer,.lead,.gone,.thread-lead{font-size:13px;font-weight:400;color:var(--muted)}
 .hero{position:relative;background:var(--stage);color:#fffdf5;border-radius:20px;overflow:hidden}
 .hero:after{content:"";position:absolute;inset:auto 0 0;height:14px;background:var(--shelf);border-top:3px solid #17251f}
 .hero div{padding:22px 20px 0}
@@ -69,7 +69,7 @@ small,.meta,.head,footer,.desc,.lead,.gone,.thread-lead{font-size:13px;font-weig
 .grid a{display:grid;justify-items:center;gap:5px;padding:11px 2px 9px;color:var(--ink);font-size:12px;line-height:1.4;text-align:center;white-space:nowrap}
 .grid .ico{width:28px;height:28px}
 .grid a,.list,.doc,.notice,.missing,.meet{background:var(--paper);border:1px solid var(--line);border-radius:14px}
-.desc,.grid small{display:none}
+.grid small{display:none}
 .grid a:hover,.tabs a:hover,.tabs [aria-current],.list li:hover{background:var(--soft);color:var(--accent);text-decoration:none}
 .list{list-style:none;margin:0;padding:0}
 .list li{position:relative;padding:14px var(--space);display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px 10px}
@@ -318,19 +318,12 @@ footer img{flex:none}
  .body{margin:0;min-width:0;align-self:start;padding-block:16px;border-radius:4px 18px 18px}
  .body:before{left:-7px;top:20px;border:inherit;border-top:0;border-right:0}
 }
-@media(min-width:850px) and (max-width:1099px){.columns .stats{grid-template-columns:repeat(3,1fr)}}
 @media(min-width:850px){
- .columns{display:grid;grid-template-columns:minmax(0,1fr) 276px;grid-template-rows:auto 1fr;gap:0 24px}
- .columns>section:not(.meet){grid-area:1/1/3/2}
- aside{grid-area:1/2}
- .meet{grid-area:2/2;align-self:start}
- .grid{display:block;background:var(--paper);border:1px solid var(--line);border-radius:14px;margin:0}
- .grid a{grid-template-columns:auto 1fr auto;justify-items:start;align-items:center;gap:3px 12px;text-align:left;white-space:normal;border:none;padding:13px 14px;font-size:15px}
- .grid a+a{border-top:1px solid var(--line);border-radius:0}
- .grid .ico{grid-row:1/3;width:32px;height:32px}
- .grid small,.desc{display:block}
- .grid small{font-size:12px}
- .desc{grid-column:2/-1;line-height:1.6}
+ .grid{grid-template-columns:repeat(8,1fr);gap:8px}
+ .grid a{padding:13px 2px 11px}
+ .grid small{display:block;font-size:12px;font-variant-numeric:tabular-nums}
+ .meet{display:grid;grid-template-columns:auto 1fr;column-gap:26px;padding:22px 28px}
+ .meet .mosi{grid-row:span 4;margin:0;align-self:center}
 }
 `;
 /** 一键复制：按钮的 data-copy 指向要复制的元素，结果写进紧跟着的 .status */

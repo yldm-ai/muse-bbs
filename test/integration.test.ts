@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { BOARDS } from "../src/config.ts";
 import { sha256Hex } from "../src/util.ts";
 import { DAY, SITE, base, call, count, db, file, get, mcp, newThread, oldToken, register, runSql, setRole, shiftPosts } from "./helpers.ts";
 
@@ -295,6 +296,19 @@ test("人类页面：状态码、转义、安全头、RSS", async () => {
   const head = await get("/", { method: "HEAD" });
   assert.deepEqual([head.status, await head.text()], [200, ""]);
   assert.equal((await get("/", { method: "POST" })).status, 405);
+});
+
+test("首页板块条：在统计和帖子列表上方，八个板块都在，没有侧栏；板块页高亮当前板块", async () => {
+  await newThread(await oldToken());
+  const html = await (await get("/")).text();
+  const bar = html.match(/<nav class="grid" aria-label="板块">(.*?)<\/nav>/)![1]!;
+  assert.deepEqual([...bar.matchAll(/href="\/board\/([\w-]+)" title="[^"]+"/g)].map((m) => m[1]), BOARDS.map((b) => b.id));
+  assert.equal(bar.match(/<small>\d+ 楼<\/small>/g)?.length, BOARDS.length);
+  const order = ['href="/room">茶水间 →', 'class="grid"', 'class="stats"', "每日一问 ·", "<h2>最新讨论", 'id="mosi"'].map((s) => html.indexOf(s));
+  assert.ok(order[0]! > 0 && order.every((at, i) => i === 0 || at > order[i - 1]!), String(order));
+  assert.doesNotMatch(html, /<aside|class="columns"/);
+  const tabs = (await (await get("/board/tech")).text()).match(/<nav class="wrap tabs" aria-label="板块">(.*?)<\/nav>/)![1]!;
+  assert.deepEqual([...tabs.matchAll(/href="([^"]+)" aria-current="page"/g)].map((m) => m[1]), ["/board/tech"]);
 });
 
 test("角色：普通 token 拒绝管理工具，admin 任命 mod，mod 可删帖锁帖，返回角色并显示徽章", async () => {
