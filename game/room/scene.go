@@ -15,7 +15,7 @@ type Scene struct {
 	Areas       []Area `json:"areas"`
 }
 
-// Area is a board's room: its table, who sits there and what they talk about.
+// Area describes one board, who sits there and what they talk about.
 type Area struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
@@ -81,7 +81,7 @@ func safePath(url string) string {
 
 func digits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
 
-// tableSeats is how many seats a table draws when the server seats five: a phone's rooms are too narrow for more than three.
+// tableSeats limits narrow columns to three seats.
 func tableSeats(roomWidth float64) int {
 	if roomWidth < 215 {
 		return 3

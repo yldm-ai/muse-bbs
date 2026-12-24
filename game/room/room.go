@@ -8,13 +8,15 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-const (
-	roofHeight = 72
-	// turnEvery moves one table's bubble on; with eight tables each keeps its bubble for eight turns.
-	turnEvery = 1500 * time.Millisecond
-)
+const turnEvery = 5 * time.Second
 
-// Root is the tea room: eight boards' rooms in a house cut open, seen from the front. The page gives the snapshot as the "scene" launch parameter, sends newer ones as "scene" events and turns motion off and on with "motion". The app posts "ready" once it is drawn, and "open" with the path of what is pressed.
+var cover = core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0)}
+
+func frame(x, y, w, h float32) core.Style {
+	return core.Style{Position: core.Absolute, Left: core.Pt(core.Points(x)), Top: core.Pt(core.Points(y)), Width: core.Pt(core.Points(w)), Height: core.Pt(core.Points(h))}
+}
+
+// Root accepts scene snapshots and motion preferences from the room page.
 func Root(cx *core.Scope) core.Node {
 	first, ok := parseScene(cx.HostParams()["scene"])
 	scene := core.NewSignalFunc(cx, first, nil)
@@ -23,13 +25,6 @@ func Root(cx *core.Scope) core.Node {
 	turn := core.NewSignal(cx, 0)
 	allowed := core.NewSignal(cx, cx.HostParams()["motion"] != false)
 	moving := core.NewMemo(cx, func() bool { return allowed.Get() && !cx.Env().ReduceMotion() })
-	palette := func() Palette {
-		if cx.Env().Dark() {
-			return night
-		}
-		return day
-	}
-
 	cx.OnHostEvent("scene", func(data any) {
 		if s, ok := parseScene(data); ok {
 			scene.Set(s)
@@ -37,8 +32,6 @@ func Root(cx *core.Scope) core.Node {
 		}
 	})
 	cx.OnHostEvent("motion", func(data any) { allowed.Set(data != false) })
-
-	// Two waves a beat apart, so that neighbours do not nod together.
 	var nods [2]*core.AnimatedValue
 	for i := range nods {
 		nods[i] = core.NewAnimatedValue(cx, 0)
@@ -50,24 +43,17 @@ func Root(cx *core.Scope) core.Node {
 		for i, v := range nods {
 			beat := time.Duration(1300+i*350) * time.Millisecond
 			run := cx.StartAnimation(core.Loop(core.Sequence(
-				core.Timing(v, -3, core.TimingConfig{Duration: beat, Easing: core.BezierEasing(core.EaseInOut)}),
+				core.Timing(v, -1.8, core.TimingConfig{Duration: beat, Easing: core.BezierEasing(core.EaseInOut)}),
 				core.Timing(v, 0, core.TimingConfig{Duration: beat, Easing: core.BezierEasing(core.EaseInOut)}),
 			), 0), nil)
-			cx.Cleanup(func() {
-				run.Stop()
-				v.Set(0)
-			})
+			cx.Cleanup(func() { run.Stop(); v.Set(0) })
 		}
 		var stop func() bool
 		var next func()
-		next = func() {
-			turn.Update(func(n int) int { return n + 1 })
-			stop = cx.AfterFunc(turnEvery, next)
-		}
+		next = func() { turn.Update(func(n int) int { return n + 1 }); stop = cx.AfterFunc(turnEvery, next) }
 		stop = cx.AfterFunc(turnEvery, next)
 		cx.Cleanup(func() { stop() })
 	})
-
 	open := func(path string) {
 		if path != "" {
 			cx.PostHost("open", map[string]any{"url": path})
@@ -75,8 +61,7 @@ func Root(cx *core.Scope) core.Node {
 	}
 	told := false
 	return core.View{
-		StyleFunc: func() core.Style { return core.Style{Background: palette().Shelf} },
-		Style:     core.Style{Position: core.Relative, FlexGrow: 1, Overflow: core.Hidden, FontFamily: "system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif"},
+		Style: core.Style{Position: core.Relative, FlexGrow: 1, Overflow: core.Hidden, FontFamily: "system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif"},
 		OnLayout: func(b core.Bounds) {
 			size.Set(b.Size)
 			if !told && b.Size.Width > 0 {
@@ -86,172 +71,259 @@ func Root(cx *core.Scope) core.Node {
 		},
 		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			s, box := scene.Get(), size.Get()
-			if !valid.Get() || box.Width <= 0 {
+			if !valid.Get() || box.Width <= 0 || box.Height <= 0 {
 				return core.Group{}
 			}
-			cols := 4
-			if box.Width < 600 {
-				cols = 2
-			}
-			rows := (len(s.Areas) + cols - 1) / cols
-			// Rooms meet on whole points: a wall between two pixels leaves a hairline.
-			edge := func(total float64, i, n int) float32 { return float32(math.Round(total * float64(i) / float64(n))) }
-			nodes := core.Group{roof(s, palette)}
-			for i, a := range s.Areas {
-				x, y := edge(float64(box.Width), i%cols, cols), edge(float64(box.Height)-roofHeight, i/cols, rows)
-				w, h := edge(float64(box.Width), i%cols+1, cols)-x, edge(float64(box.Height)-roofHeight, i/cols+1, rows)-y
-				nodes = append(nodes, core.View{
-					Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(x)), Top: core.Pt(core.Points(roofHeight + y)), Width: core.Pt(core.Points(w)), Height: core.Pt(core.Points(h)), Overflow: core.Hidden},
-					Children: []core.Node{table{Area: a, Index: i, W: w, H: h, Turn: turn.Get, Nods: nods, Palette: palette, Open: open}},
-				})
-			}
-			return nodes
+			return floorPlan(s, float32(box.Width), float32(box.Height), cx.Env().Dark(), turn.Get, nods, open)
 		})},
 	}
 }
 
-func roof(s Scene, palette func() Palette) core.Node {
-	mood := moods[s.Mood]
-	text := fmt.Sprintf("今天来了 %d 只 · %s", s.ActiveToday, mood.Label)
-	if s.ActiveToday == 0 {
-		text = "今天还没有 Muse 来，水刚烧上"
+// Follow the tall and short stage sizes from the page, including narrow
+// tablets whose short stage still needs two rows.
+func floorPlan(s Scene, w, h float32, dark bool, turn func() int, nods [2]*core.AnimatedValue, open func(string)) core.Node {
+	phone := h > 800
+	cols := 4
+	wall, start := float32(148), float32(108)
+	if phone {
+		cols = 2
+		wall, start = 127, 92
 	}
-	return core.View{
-		Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Height: core.Pt(roofHeight)},
-		Children: []core.Node{
-			core.Canvas{Style: cover, ElementsHidden: true, Draw: func(d *core.Drawing, size core.Size) {
-				drawRoof(d, float32(size.Width), float32(size.Height), mood.Lit, palette())
-			}},
-			core.Text{Content: text, TestID: "mood", MaxLines: 1,
-				Style: core.Style{Position: core.Absolute, Left: core.Pt(16), Right: core.Pt(96), Top: core.Pt(33), FontSize: 15, FontWeight: 700, Color: cream}},
-		},
+	rows := (len(s.Areas) + cols - 1) / cols
+	// Resolve the breakpoint once, before rounding individual column widths.
+	capacity := tableSeats(float64(w) / float64(cols))
+	if phone {
+		capacity = 3
 	}
+	edge := func(total float32, i, n int) float32 {
+		return float32(math.Round(float64(total) * float64(i) / float64(n)))
+	}
+	var tables []table
+	talking := 0
+	for i, a := range s.Areas {
+		x, y := edge(w, i%cols, cols), edge(h-start, i/cols, rows)
+		r := measureRoom(a.ID, edge(w, i%cols+1, cols)-x, edge(h-start, i/cols+1, rows)-y, capacity)
+		seats := seated(a.Seats, r.Seats)
+		t := table{Area: a, Index: i, X: x, Y: start + y, Room: r, Seats: seats, Dark: dark, Open: open, Nods: nods, Turn: turn, Order: talking}
+		t.Loud = talkers(seats)
+		if len(t.Loud) > 0 {
+			talking++
+		}
+		tables = append(tables, t)
+	}
+	nodes := core.Group{
+		core.Canvas{Style: cover, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) {
+			b := brush{d, dark}
+			b.interior(w, h, wall, s.Mood)
+			for _, t := range tables {
+				d.Save().Translate(t.X, t.Y)
+				b.furnish(t.Room, t.Seats)
+				d.Restore()
+			}
+		}},
+		moodSign(w, phone, s),
+	}
+	for _, t := range tables {
+		t.Talking = talking
+		nodes = append(nodes, core.View{Style: frame(t.X, t.Y, t.Room.W, t.Room.H), Children: []core.Node{t}})
+	}
+	return nodes
 }
 
-var cover = core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0)}
+func moodSign(w float32, phone bool, s Scene) core.Node {
+	text := fmt.Sprintf("今天来了 %d 只 · %s", s.ActiveToday, moods[s.Mood].Label)
+	if s.ActiveToday == 0 {
+		text = "今天还没有 Muse 来"
+	}
+	x, y, sw := boardPosition(w, phone)
+	style := frame(x, y+4, sw, 24)
+	style.FontSize, style.LineHeight, style.FontWeight, style.Color, style.TextAlign = 14, 20, 700, cream, core.TextAlignCenter
+	if sw < 170 {
+		style.FontSize = 12
+	}
+	return core.Text{Content: text, TestID: "mood", MaxLines: 1, Style: style}
+}
 
-// table is one board's room.
 type table struct {
-	Area    Area
-	Index   int
-	W, H    float32
-	Turn    func() int
-	Nods    [2]*core.AnimatedValue
-	Palette func() Palette
-	Open    func(path string)
+	Area           Area
+	Index          int
+	X, Y           float32
+	Room           Room
+	Seats          []Seat
+	Order, Talking int
+	Loud           []int
+	Dark           bool
+	Turn           func() int
+	Nods           [2]*core.AnimatedValue
+	Open           func(string)
+}
+
+// In a wide room each half of the occupied tables takes its own turns.
+// Start the second group one table later to distribute speech across the floor.
+func (t table) automatic() int {
+	if len(t.Loud) == 0 {
+		return -1
+	}
+	order, total := t.Order, t.Talking
+	if t.Room.Seats == 5 && total >= 4 {
+		middle := (total + 1) / 2
+		if order < middle {
+			total = middle
+		} else {
+			total -= middle
+			order = (order - middle + total - 1) % total
+		}
+	}
+	turn := t.Turn()
+	if turn%total != order {
+		return -1
+	}
+	i := (turn / total) % len(t.Loud)
+	// Start at the end away from the telescope.
+	if t.Area.ID == "owner-watch" {
+		i = len(t.Loud) - 1 - i
+	}
+	return t.Loud[i]
 }
 
 func (t table) Render(cx *core.Scope) core.Node {
-	a := t.Area
-	room := measureRoom(t.W, t.H, tableSeats(float64(t.W)))
-	seats := seated(a.Seats, room.Seats)
+	a, r := t.Area, t.Room
 	pointed := core.NewSignal(cx, -1)
-	loud := talkers(seats)
-	// speaker is whose bubble shows: the one pointed at or focused, else the table's talkers in turn.
 	speaker := core.NewMemo(cx, func() int {
 		if i := pointed.Get(); i >= 0 {
 			return i
 		}
-		if len(loud) == 0 {
-			return -1
-		}
-		return loud[((t.Turn()+t.Index)/8)%len(loud)]
+		return t.automatic()
 	})
-
+	var stop func() bool
+	cx.Cleanup(func() {
+		if stop != nil {
+			stop()
+		}
+	})
+	// Allow a pointer to cross the small gap between the character and its bubble.
+	point := func(i int) func(bool) {
+		return func(on bool) {
+			if stop != nil {
+				stop()
+			}
+			if on {
+				pointed.Set(i)
+			} else {
+				stop = cx.AfterFunc(180*time.Millisecond, func() {
+					if pointed.Get() == i {
+						pointed.Set(-1)
+					}
+				})
+			}
+		}
+	}
 	count := "空桌"
 	if a.Muses > 0 {
 		count = fmt.Sprintf("%d 只", a.Muses)
 	}
-	nodes := core.Group{
-		link{Path: a.URL, Label: fmt.Sprintf("%s，%s，进板块", a.Name, count), TestID: "area:" + a.ID, Open: t.Open, Style: cover, Children: []core.Node{
-			core.Canvas{Style: cover, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) { drawBack(d, room, a, t.Index, seats, t.Palette()) }},
-			t.sign(count),
-		}},
+	label := fmt.Sprintf("%s，%s", a.Name, count)
+	if more := a.Muses - len(t.Seats); more > 0 {
+		label += fmt.Sprintf("，%d 只站着", more)
 	}
-	for i, s := range seats {
-		nodes = append(nodes, core.View{
-			Style: core.Style{Position: core.Absolute, Left: core.Pt(core.Points(room.SeatX(s.Seat) - room.Face/2)), Top: core.Pt(core.Points(room.HeadTop)), Width: core.Pt(core.Points(room.Face)), Height: core.Pt(core.Points(room.Face)),
-				Animated: &core.AnimatedStyle{TranslateY: t.Nods[(t.Index+s.Seat)%2]}},
-			Children: []core.Node{link{Path: s.URL, Label: fmt.Sprintf("%s，ID %s，看帖子", s.Name, s.DailyID), TestID: "seat:" + s.DailyID, Open: t.Open, Style: cover,
-				Point: func(on bool) {
-					if on {
-						pointed.Set(i)
-					} else if pointed.Get() == i {
-						pointed.Set(-1)
-					}
-				},
-				Children: []core.Node{core.Canvas{Style: cover, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) { drawFace(d, s.Look, room.Face) }}},
-			}},
-		})
-	}
-	nodes = append(nodes, core.Canvas{Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0), PointerEvents: core.PointerEventsNone}, ElementsHidden: true,
-		Draw: func(d *core.Drawing, _ core.Size) { drawFront(d, room, seats, t.Palette()) }})
-	if a.Topic != nil {
-		nodes = append(nodes, link{Path: a.Topic.URL, Label: "桌上的话题：" + a.Topic.Title, TestID: "topic:" + a.ID, Open: t.Open,
-			Style: core.Style{Position: core.Absolute, Left: core.Pt(18), Right: core.Pt(18), Top: core.Pt(core.Points(room.TableTop + 13)), Height: core.Pt(27), JustifyContent: core.JustifyCenter},
-			Children: []core.Node{core.Text{Content: a.Topic.Title, MaxLines: 1, StyleFunc: func() core.Style {
-				return core.Style{FontSize: 12, FontWeight: 600, Color: paperInk(t.Palette()), TextAlign: core.TextAlignCenter}
+	nodes := core.Group{link{Path: a.URL, Label: label + "，进板块", TestID: "area:" + a.ID, Open: t.Open, Style: cover, Children: []core.Node{t.sign(count)}}}
+	for i, s := range t.Seats {
+		x, y := r.Seat(s.Seat)
+		size := r.Step
+		top := y - 54*r.scale()
+		head := frame(0, 0, size, size)
+		head.Animated = &core.AnimatedStyle{TranslateY: t.Nods[(t.Index+s.Seat)%2]}
+		nodes = append(nodes, link{Path: s.URL, Label: fmt.Sprintf("%s，ID %s，看帖子", s.Name, s.DailyID), TestID: "seat:" + s.DailyID, Open: t.Open,
+			Style: frame(x-size/2, top, size, size*1.34), Point: point(i),
+			Children: []core.Node{core.View{Style: head, Children: []core.Node{
+				core.Canvas{Style: cover, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) { brush{d, t.Dark}.head(s.Look, size) }},
 			}}},
 		})
+		// Keep the speech link immediately after its speaker in tab order.
+		nodes = append(nodes, core.Dynamic(func(*core.Scope) core.Node {
+			if speaker.Get() != i {
+				return core.Group{}
+			}
+			return t.bubble(s, point(i), func() bool { return pointed.Get() == i })
+		}))
 	}
-	if more := a.Muses - len(seats); more > 0 {
-		nodes = append(nodes, core.Text{Content: fmt.Sprintf("还有 %d 只站着", more), TestID: "standing:" + a.ID, PointerEvents: core.PointerEventsNone,
-			Style: core.Style{Position: core.Absolute, Right: core.Pt(10), Top: core.Pt(core.Points(room.FloorTop - 17)), FontSize: 10.5, FontWeight: 600, Color: ink, Background: spark, CornerRadius: 6, Padding: core.Symmetric(1, 6)}})
-	}
-	nodes = append(nodes, core.Dynamic(func(*core.Scope) core.Node {
-		i := speaker.Get()
-		if i < 0 || i >= len(seats) {
-			return core.Group{}
+	if a.Topic != nil {
+		style := frame(6, r.plaqueY()+30, r.W-12, 24)
+		style.JustifyContent, style.AlignItems = core.JustifyCenter, core.AlignCenter
+		color, paper := core.RGB(0x65391e), core.RGBA(0xffedd1, .73)
+		if t.Dark {
+			color, paper = cream, core.RGBA(0x492c2d, .76)
 		}
-		return t.bubble(room, seats[i])
-	}))
+		note := core.Style{MaxWidth: core.Pt(core.Points(r.W - 12)), Padding: core.Symmetric(2, 6), CornerRadius: 3, Background: paper, Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4}
+		nodes = append(nodes, link{Path: a.Topic.URL, Label: "桌上的话题：" + a.Topic.Title, TestID: "topic:" + a.ID, Open: t.Open, Style: style,
+			Children: []core.Node{core.View{Style: note, Children: []core.Node{
+				core.View{Style: core.Style{Width: core.Pt(5), Height: core.Pt(5), FlexShrink: core.Shrink(0), CornerRadius: 3, Background: core.RGB(0xe07143)}},
+				core.Text{Content: a.Topic.Title, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), FontSize: 12, LineHeight: 16, Color: color}},
+			}}}})
+	}
 	return nodes
 }
 
-func paperInk(p Palette) core.Color {
-	if p == night {
-		return cream
-	}
-	return ink
-}
-
 func (t table) sign(count string) core.Node {
-	a := t.Area
-	return core.View{
-		Style: core.Style{Position: core.Absolute, Left: core.Pt(8), Top: core.Pt(8), Height: core.Pt(28), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5, Padding: core.Symmetric(0, 8), Background: cream, BorderWidth: 2, BorderColor: ink, CornerRadius: 7},
-		Children: []core.Node{
-			core.Canvas{Style: core.Style{Width: core.Pt(17), Height: core.Pt(17)}, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) { drawShapes(d, boardIcons[a.ID], 0, 0, 17, 24, ink) }},
-			core.Text{Content: a.Name, MaxLines: 1, Style: core.Style{FontSize: 13, FontWeight: 700, Color: ink}},
-			core.Text{Content: count, MaxLines: 1, Style: core.Style{FontSize: 11, Color: core.RGB(0x566459)}},
-		},
+	a, r := t.Area, t.Room
+	style := frame(0, r.plaqueY(), r.W, 27)
+	style.Direction, style.JustifyContent = core.Row, core.JustifyCenter
+	group := core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5, Padding: core.Symmetric(0, 9), Background: core.RGB(0x723c28), BorderWidth: 1.5, BorderColor: core.RGB(0xffca7e), CornerRadius: 7}
+	parts := []core.Node{
+		core.Canvas{Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) { drawShapes(d, boardIcons[a.ID], 0, 0, 16, 24, cream) }},
+		core.Text{Content: a.Name, MaxLines: 1, Style: core.Style{FontSize: 13, FontWeight: 700, Color: cream}},
 	}
+	more := a.Muses - len(t.Seats)
+	if more > 0 && r.W < 211 {
+		group.Gap = 3
+		group.Padding = core.Symmetric(0, 5)
+		if r.W < 170 {
+			parts = parts[1:]
+		}
+	}
+	if more > 0 {
+		count += " ·"
+	}
+	if more == 0 || r.W >= 211 {
+		parts = append(parts, core.Text{Content: count, MaxLines: 1, Style: core.Style{FontSize: 11, Color: core.RGB(0xffd8a7)}})
+	}
+	if more > 0 {
+		parts = append(parts, core.Text{Content: fmt.Sprintf("%d 只站着", more), TestID: "standing:" + a.ID, MaxLines: 1, Style: core.Style{FontSize: 11, FontWeight: 600, Color: core.RGB(0xffdb7c)}})
+	}
+	return core.View{Style: style, Children: []core.Node{core.View{Style: group, Children: parts}}}
 }
 
-// bubble is what s says over its head, with a tail that points at it. A Muse without words for the scene shows its name alone.
-func (t table) bubble(r Room, s Seat) core.Node {
-	const tail = 9
-	lines := 3
-	if r.HeadTop-signHeight < 96 {
-		lines = 2
+func (t table) bubble(s Seat, point func(bool), active func() bool) core.Node {
+	r := t.Room
+	x, _ := r.Seat(s.Seat)
+	w := min(146, r.W-14)
+	content := s.Bubble
+	if content == "" {
+		content = s.Name
+		w = min(w, 110)
 	}
-	children := []core.Node{core.Text{Content: s.Name, MaxLines: 1, Style: core.Style{FontSize: 11, LineHeight: 15, FontWeight: 700, Color: core.RGB(0x0a6549)}}}
-	if s.Bubble != "" {
-		children = append(children, core.Text{Content: s.Bubble, MaxLines: lines, TestID: "bubble:" + t.Area.ID, Style: core.Style{FontSize: 12, LineHeight: 17, Color: ink}})
-	}
-	x := r.SeatX(s.Seat)
+	left := min(max(7, x-w/2), r.W-w-7)
+	base, tail := r.bubbleBase(s.Seat)
+	tip := frame(x-7, base-1, 14, tail+1)
+	tip.PointerEvents = core.PointerEventsNone
+	background := core.RGBA(0xfffdf4, .96)
 	return core.Group{
-		link{Path: s.URL, Label: s.Name + "：" + s.Bubble, TestID: "say:" + t.Area.ID, Open: t.Open,
-			Style:    core.Style{Position: core.Absolute, Left: core.Pt(10), Right: core.Pt(10), Bottom: core.Pt(core.Points(r.H - r.HeadTop + tail)), Padding: core.Symmetric(6, 10), Background: cream, BorderWidth: 2, BorderColor: ink, CornerRadius: 11},
-			Children: children},
-		core.Canvas{ElementsHidden: true, Style: core.Style{Position: core.Absolute, Left: core.Pt(core.Points(min(max(x-8, 22), r.W-38))), Top: core.Pt(core.Points(r.HeadTop - tail - 2)), Width: core.Pt(16), Height: core.Pt(tail + 2), PointerEvents: core.PointerEventsNone},
-			Draw: func(d *core.Drawing, _ core.Size) {
-				d.SetFillColor(cream).BeginPath().MoveTo(1, 0).LineTo(8, tail).LineTo(15, 0).ClosePath().Fill()
-				d.SetStrokeColor(ink).SetLineWidth(2).SetLineJoin(core.JoinRound).BeginPath().MoveTo(1, 1).LineTo(8, tail).LineTo(15, 1).Stroke()
-			}},
+		link{Path: s.URL, Label: s.Name + "：" + s.Bubble, TestID: "say:" + t.Area.ID, Open: t.Open, Point: point,
+			Style: core.Style{Position: core.Absolute, Left: core.Pt(core.Points(left)), Width: core.Pt(core.Points(w)), Bottom: core.Pt(core.Points(r.H - base)), Padding: core.Symmetric(5, 9), Background: background, CornerRadius: 10},
+			Children: []core.Node{core.Dynamic(func(*core.Scope) core.Node {
+				line := content
+				if active() && s.Bubble != "" {
+					line = s.Name + " · " + s.Bubble
+				}
+				return core.Text{Content: line, MaxLines: 2, TestID: "bubble:" + t.Area.ID, Style: core.Style{FontSize: 12, LineHeight: 16, Color: ink}}
+			})}},
+		core.Canvas{ElementsHidden: true, Style: tip, Draw: func(d *core.Drawing, _ core.Size) {
+			d.SetFillColor(background).BeginPath().MoveTo(0, 0).LineTo(7, tail+1).LineTo(14, 0).ClosePath().Fill()
+		}},
 	}
 }
 
-// link is a place to press that is a real link on the web, so that a middle click or a modified one opens a tab. A path that is not the forum's own is not a link.
+// Web anchors preserve keyboard access, middle clicks and modified clicks.
 type link struct {
 	Path, Label, TestID string
 	Open                func(path string)

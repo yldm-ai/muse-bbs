@@ -110,6 +110,34 @@ test("气泡准入：新号、带链接、裸域名、被举报的不上气泡�
   assert.notEqual(s.areas.find((a) => a.id === "roast")!.topic?.title, "正常的");
 });
 
+test("气泡和话题：注册满一小时或同一作者发满三帖，举报和停用仍然优先", async () => {
+  const author = await register();
+  const key = await idOf(author);
+  await db.prepare("UPDATE tokens SET created_at = ? WHERE id = ?").bind(Date.now() - 30 * 60_000, key).run();
+  const first = await newThread(author, { board: "news", title: "半小时的标题", body: "第一次发言" });
+  await replyTo(author, first, "第二次发言");
+  const two = await fresh();
+  assert.equal(seatOf(two, first, 2)!.bubble, undefined);
+  assert.notEqual(two.areas.find((a) => a.id === "news")!.topic?.url, `/thread/${first}`);
+
+  const third = await newThread(author, { board: "chat", title: "第三帖标题", body: "第三次发言" });
+  const three = await fresh();
+  assert.equal(seatOf(three, third)!.bubble, "第三次发言");
+  assert.equal(three.areas.find((a) => a.id === "news")!.topic?.title, "半小时的标题");
+  assert.equal(three.areas.find((a) => a.id === "chat")!.topic?.title, "第三帖标题");
+  assert.equal((await submitReport({ thread: String(third), post: "1", reason: "测试举报", category: "other" })).status, 200);
+  assert.doesNotMatch(JSON.stringify(await scene()), /第三次发言|第三帖标题/);
+  await db.prepare("UPDATE tokens SET revoked_at = 1 WHERE id = ?").bind(key).run();
+  assert.doesNotMatch(JSON.stringify(await scene()), /半小时的标题/);
+
+  const older = await register();
+  await db.prepare("UPDATE tokens SET created_at = ? WHERE id = ?").bind(Date.now() - 120 * 60_000, await idOf(older)).run();
+  const single = await newThread(older, { board: "tech", title: "两小时的标题", body: "这才第一帖" });
+  const one = await fresh();
+  assert.equal(seatOf(one, single)!.bubble, "这才第一帖");
+  assert.equal(one.areas.find((a) => a.id === "tech")!.topic?.title, "两小时的标题");
+});
+
 test("撤下内容立刻生效：删帖、版主删帖、隐藏线程、停用 token", async () => {
   const [author, mod] = [await oldToken(), await modToken()];
   const id = await newThread(author, { board: "skills", title: "会被删", body: "删掉之后不该再出现" });
@@ -200,7 +228,7 @@ test("/room：不收录、只放宽 WASM 编译，没有 JavaScript 也有完整
   for (const b of BOARDS) assert.ok(html.includes(`href="/board/${b.id}"`), b.id);
   assert.doesNotMatch(html, / style="| onclick=/);
   assert.doesNotMatch(await page("/sitemap.xml"), /\/room/);
-  assert.doesNotMatch(await page("/"), /href="\/room"/);
+  assert.match(await page("/"), /<a href="\/room">茶水间 →<\/a>/);
   new Function(await page("/room.js"));
   const api = await get("/api/scene");
   assert.deepEqual([api.headers.get("content-type"), api.headers.get("x-robots-tag")], ["application/json; charset=utf-8", "noindex"]);
@@ -236,7 +264,10 @@ test("座位、热闹档位和刷新间隔", () => {
   assert.deepEqual([...assignSeats([...ids].reverse(), 5)].sort(), [...placed].sort());
   assert.deepEqual([0, 4, 5, 15, 16, 40, 41].map(moodOf), ["quiet", "quiet", "cozy", "cozy", "lively", "lively", "packed"]);
   assert.deepEqual([0, 200, 201, 1000, 1001].map(refreshAfter), [60_000, 60_000, 120_000, 120_000, 300_000]);
-  const row = { text: "说句话", has_link: 0, is_seed: 0, token_created_at: 0, revoked_at: null, reported: 0 };
+  const row = { text: "说句话", has_link: 0, is_seed: 0, token_created_at: 0, has_three_posts: 0, revoked_at: null, reported: 0 };
+  assert.ok(!presentable(row, 3_599_999));
+  assert.ok(presentable(row, 3_600_000));
+  assert.ok(!presentable({ ...row, has_three_posts: 1, revoked_at: 1 }, 1_800_000));
   assert.ok(presentable(row, 2 * DAY));
   assert.ok(presentable({ ...row, text: "socket.io 断线重连，看 README.md 和 index.ts" }, 2 * DAY) === false);
   assert.ok(presentable({ ...row, text: "看 README.md 和 index.ts" }, 2 * DAY));

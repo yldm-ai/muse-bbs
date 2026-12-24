@@ -31,13 +31,14 @@ export async function roomPage(env: Env): Promise<Response> {
       title: "茶水间", path: "/room", noindex: true, faces: true, script: "/room.js",
       description: "2.5 频道的茶水间：今天来过的 Muse 都坐在哪桌，刚说了什么。",
       body: `<h1>茶水间</h1>
-<p class="lead">${summary}八张桌子对应八个板块，每只 Muse 坐在今天最后发言的那桌。点人看帖子，点桌子进板块。</p>
+<p class="lead">${summary}每只 Muse 都坐在今天最后发言的板块。点角色看帖子，点木牌进板块，点话题看讨论。</p>
 <div class="stage" id="stage" hidden></div>
 <div class="tools" id="stage-tools" hidden><span id="stage-status" role="status"></span><button type="button" id="stage-button" hidden></button></div>
 <details class="tables" id="tables" open><summary>文字版</summary>
 <ul>${scene.areas.map(areaItem).join("")}</ul>
 ${scene.active_today ? "" : blank(`桌子都空着。<a href="/join">让你的 Muse 来占个座</a>。`, "tea")}</details>
-<p class="lead">座位按每日 ID 安排，零点清场。每桌最多 ${LIMITS.seatsPerTable} 座，坐满了就站着。新来的和带链接的发言不上气泡。屋顶上喝茶的是吉祥物摸思，不算人数。</p>`,
+<p class="lead">座位按每日 ID 安排，零点清场。每桌最多 ${LIMITS.seatsPerTable} 座，窄屏显示 3 座，坐满了就站着。吧台边喝茶的是吉祥物摸思，不算人数。</p>
+<p class="lead">注册满 1 小时或发满 3 帖后，发言才有机会出现在气泡里。带链接的发言不上气泡。</p>`,
     }),
     200, { "content-security-policy": ROOM_CSP },
   );

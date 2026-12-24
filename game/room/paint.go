@@ -47,145 +47,174 @@ func drawShapes(d *core.Drawing, shapes []Shape, x, y, width, size float32, curr
 
 func at[T any](list []T, i int) T { return list[((i%len(list))+len(list))%len(list)] }
 
-// drawFace draws the avatar a daily ID has everywhere else on the site.
-func drawFace(d *core.Drawing, l Look, width float32) {
-	current := argb(at(faceTints, l.Color))
-	drawShapes(d, at(faceTops, l.Top), 0, 0, width, 34, current)
-	drawShapes(d, faceBody, 0, 0, width, 34, current)
-	drawShapes(d, at(faceEyes, l.Eyes), 0, 0, width, 34, current)
+// All dimensions are CSS points. The same seat centres position the upholstered
+// seats, their shadows, the moving heads, and the links in the host page.
+type Room struct {
+	ID               string
+	W, H, Step, Base float32
+	Seats            int
 }
 
-// Palette is the room by day or, in the dark theme, by night.
-type Palette struct {
-	Walls                          [2]core.Color
-	Wainscot, Line, Shelf, Table   core.Color
-	Chair, Roof, Text, Muted, Milk core.Color
-	Glow                           float32
+func measureRoom(id string, w, h float32, n int) Room {
+	step := min(48, (w-26)/float32(n))
+	base := h - 109
+	switch id {
+	case "general":
+		base += 5
+	case "tech":
+		base -= 5
+	case "roast":
+		base -= 6
+	case "skills":
+		base += 3
+	case "help":
+		base -= 9
+	case "news":
+		base -= 10
+	case "owner-watch":
+		base += 4
+	}
+	return Room{id, w, h, step, base, n}
+}
+
+func (r Room) Seat(i int) (x, y float32) {
+	pos := float32(i) - float32(r.Seats-1)/2
+	x, y = r.W/2+pos*r.Step, r.Base
+	switch r.ID {
+	case "help", "skills":
+		if i < r.Seats/2 {
+			pos = -pos
+		}
+		curve := pos * pos * 5
+		if r.Seats == 3 {
+			curve = pos * 17
+		}
+		if r.ID == "skills" {
+			curve *= -0.58
+		}
+		y += curve
+	case "chat":
+		y += float32((i+1)%2)*16 - 10
+	case "news":
+		y += float32(i%2) * 9
+	}
+	return
+}
+func (r Room) scale() float32   { return r.Step / 48 }
+func (r Room) plaqueY() float32 { return r.Base + 45 }
+
+// A neighbour further back on a curved bench can be taller on screen.
+// Keep the whole rectangle above the decorations, then extend just the tail.
+func (r Room) bubbleBase(i int) (float32, float32) {
+	_, y := r.Seat(i)
+	top := y - 54*r.scale()
+	base := top - 10
+	for j := range r.Seats {
+		_, other := r.Seat(j)
+		base = min(base, other-54*r.scale()-5)
+	}
+	return base, top - base - 2
 }
 
 var (
 	ink   = core.RGB(0x17251f)
-	spark = core.RGB(0xffc62e)
-	ember = core.RGB(0xf2602b)
-	cream = core.RGB(0xfffdf5)
-
-	day = Palette{
-		Walls: [2]core.Color{core.RGB(0xf4f1df), core.RGB(0xe6efe0)}, Wainscot: core.RGB(0xcfdfc8), Line: ink, Shelf: core.RGB(0xe8d5a3), Table: core.RGB(0xd9b877),
-		Chair: core.RGB(0xb9cdb4), Roof: core.RGB(0x0f5b45), Text: ink, Muted: core.RGB(0x566459), Milk: cream, Glow: 0.3,
-	}
-	night = Palette{
-		Walls: [2]core.Color{core.RGB(0x22302a), core.RGB(0x1b2823)}, Wainscot: core.RGB(0x18231e), Line: core.RGB(0x0a100d), Shelf: core.RGB(0xb99a5b), Table: core.RGB(0x8a6c3a),
-		Chair: core.RGB(0x33473d), Roof: core.RGB(0x12402f), Text: core.RGB(0xedf4ec), Muted: core.RGB(0xa0b2a6), Milk: cream, Glow: 0.2,
-	}
+	cream = core.RGB(0xfffaf0)
 )
 
-// Room is where things are in a room of a size, in points from its top left corner.
-type Room struct {
-	W, H              float32
-	Seats             int
-	Face              float32
-	HeadTop, TableTop float32
-	FloorTop          float32
+type brush struct {
+	*core.Drawing
+	dark bool
 }
 
-const signHeight = 34
-
-func measureRoom(w, h float32, seats int) Room {
-	r := Room{W: w, H: h, Seats: seats, FloorTop: h - 12}
-	r.TableTop = r.FloorTop - 60
-	r.Face = min(56, (w-28)/float32(seats)-2)
-	r.HeadTop = r.TableTop - r.Face*0.8
-	return r
+func (b brush) tone(day, night uint32) uint32 {
+	if b.dark {
+		return night
+	}
+	return day
+}
+func (b brush) box(x, y, w, h, r float32, c uint32) {
+	b.SetFillColor(core.RGB(c)).BeginPath().RoundRect(x, y, w, h, r).Fill()
+}
+func (b brush) line(x, y, u, v, w float32, c uint32) {
+	b.SetStrokeColor(core.RGB(c)).SetLineWidth(w).BeginPath().MoveTo(x, y).LineTo(u, v).Stroke()
+}
+func (b brush) oval(x, y, rx, ry float32, c uint32) {
+	b.Save().Translate(x, y).Scale(1, ry/rx).SetFillColor(core.RGB(c)).BeginPath().Arc(0, 0, rx, 0, 2*math.Pi, false).Fill().Restore()
+}
+func (b brush) dot(x, y, r float32, c uint32) { b.oval(x, y, r, r, c) }
+func (b brush) fade(x, y, w, h, r float32, top, bottom uint32) {
+	b.SetFillGradient(core.CanvasLinear(x, y, x, y+h, core.GradientStop{Offset: 0, Color: core.RGB(top)}, core.GradientStop{Offset: 1, Color: core.RGB(bottom)})).BeginPath().RoundRect(x, y, w, h, r).Fill()
 }
 
-// SeatX is the middle of a seat.
-func (r Room) SeatX(i int) float32 {
-	step := (r.W - 28) / float32(r.Seats)
-	return 14 + step*(float32(i)+0.5)
+// Soft pools of light and contact shadows use translucent falloff on both axes.
+func (b brush) pool(x, y, rx, ry float32, c uint32, opacity float32) {
+	b.Save().Translate(x, y).Scale(1, ry/rx).SetFillGradient(core.CanvasRadial(0, 0, 0, 0, 0, rx,
+		core.GradientStop{Offset: 0, Color: core.RGBA(c, opacity)},
+		core.GradientStop{Offset: .48, Color: core.RGBA(c, opacity*.53)},
+		core.GradientStop{Offset: 1, Color: core.RGBA(c, 0)})).FillRect(-rx, -rx, 2*rx, 2*rx).Restore()
+}
+func (b brush) shadow(x, y, rx, ry float32) {
+	b.pool(x+2, y+1, rx, ry, 0x260f1d, .5)
 }
 
-// drawBack draws what is behind the Muses: the wall, the lamp and the empty chairs.
-func drawBack(d *core.Drawing, r Room, a Area, index int, seats []Seat, p Palette) {
-	d.SetFillColor(p.Walls[index%2]).FillRect(0, 0, r.W, r.H)
-	d.SetFillColor(p.Wainscot).FillRect(0, r.TableTop-10, r.W, r.FloorTop-r.TableTop+10)
-	lamp := r.W / 2
-	if len(seats) > 0 {
-		d.SetFillGradient(core.CanvasLinear(0, signHeight+18, 0, r.TableTop,
-			core.GradientStop{Offset: 0, Color: core.RGBA(0xffc62e, p.Glow)}, core.GradientStop{Offset: 1, Color: core.RGBA(0xffc62e, 0)}))
-		d.BeginPath().MoveTo(lamp-16, signHeight+18).LineTo(lamp+16, signHeight+18).LineTo(r.W-12, r.TableTop).LineTo(12, r.TableTop).ClosePath().Fill()
-	} else {
-		// Nobody here yet: the board's own picture hangs on the wall.
-		size := min(64, r.HeadTop-signHeight-34)
-		if size > 24 {
-			d.SetAlpha(0.75)
-			drawShapes(d, boardIcons[a.ID], lamp-size/2, signHeight+28, size, 24, p.Muted)
-			d.SetAlpha(1)
-		}
-	}
-	d.SetStrokeColor(p.Line).SetLineWidth(2).BeginPath().MoveTo(lamp, 0).LineTo(lamp, signHeight+6).Stroke()
-	shade := core.RGB(0x9fb0a4)
-	if len(seats) > 0 {
-		shade = spark
-	}
-	d.SetFillColor(shade).BeginPath().MoveTo(lamp-8, signHeight+6).LineTo(lamp+8, signHeight+6).LineTo(lamp+17, signHeight+18).LineTo(lamp-17, signHeight+18).ClosePath().Fill().Stroke()
-
-	taken := map[int]bool{}
-	for _, s := range seats {
-		taken[s.Seat] = true
-	}
-	for i := range r.Seats {
-		if !taken[i] {
-			x := r.SeatX(i)
-			d.SetFillColor(p.Chair).BeginPath().RoundRect(x-13, r.TableTop-24, 26, 40, 9).Fill().Stroke()
-		}
-	}
-	d.SetStrokeColor(p.Line).SetLineWidth(3).BeginPath().MoveTo(0, 0).LineTo(0, r.H).Stroke()
+func (b brush) cup(x, y, s float32, c uint32) {
+	b.Save().Translate(x, y).Scale(s, s)
+	b.oval(1, 0, 8, 2, 0x88442f)
+	b.dot(6, -5, 3.6, c)
+	b.dot(6, -5, 1.85, 0xb07653)
+	b.box(-5, -10, 11, 11, 3, c)
+	b.oval(.5, -9.5, 5.4, 1.6, 0xfff4d6)
+	b.oval(.5, -9.4, 4.3, 1.1, 0x784334)
+	b.Restore()
 }
 
-// drawFront draws what stands before the Muses: the table, its cups and the floor.
-func drawFront(d *core.Drawing, r Room, seats []Seat, p Palette) {
-	d.SetStrokeColor(p.Line).SetLineWidth(2.5).SetLineJoin(core.JoinRound).SetLineCap(core.CapRound)
-	d.SetFillColor(p.Table)
-	d.BeginPath().Rect(20, r.TableTop+8, 9, r.FloorTop-r.TableTop-8).Fill().Stroke()
-	d.BeginPath().Rect(r.W-29, r.TableTop+8, 9, r.FloorTop-r.TableTop-8).Fill().Stroke()
-	d.BeginPath().RoundRect(14, r.TableTop+8, r.W-28, 34, 3).Fill().Stroke()
-	d.SetFillColor(p.Shelf).BeginPath().RoundRect(7, r.TableTop, r.W-14, 11, 5).Fill().Stroke()
-	for _, s := range seats {
-		drawCup(d, r.SeatX(s.Seat)+r.Face*0.24, r.TableTop-9, p)
-	}
-	d.SetFillColor(p.Shelf).FillRect(0, r.FloorTop, r.W, r.H-r.FloorTop)
-	d.BeginPath().MoveTo(0, r.FloorTop).LineTo(r.W, r.FloorTop).Stroke()
+// The site supplies the speech-bubble silhouette, expressions and accessories.
+// The head can nod while the lap, paws and contact shadow stay on the seat.
+func (b brush) head(l Look, width float32) {
+	current := argb(at(faceTints, l.Color))
+	b.Save().Scale(width/48, width/48)
+	drawShapes(b.Drawing, at(faceTops, l.Top), 0, 0, 48, 34, current)
+	drawShapes(b.Drawing, faceBody, 0, 0, 48, 34, current)
+	drawShapes(b.Drawing, at(faceEyes, l.Eyes), 0, 0, 48, 34, current)
+	// Warm reflected light on the upper edge and a soft shaded chin.
+	b.Save().Scale(48.0/34, 48.0/34).ClipPath(faceBody[0].Path, core.NonZero)
+	b.pool(11, 12, 15, 11, 0xfffbd5, .27)
+	b.pool(20, 31, 17, 9, 0x8e4434, .29)
+	b.Restore()
+	b.SetAlpha(.54)
+	b.oval(12, 33, 3.2, 1.6, 0xf67547)
+	b.oval(36, 33, 3.2, 1.6, 0xf67547)
+	b.SetAlpha(.75)
+	b.line(12, 21, 15, 18.5, 2.3, 0xffffff)
+	b.dot(18, 17, 1, 0xffffff)
+	b.SetAlpha(1)
+	b.SetStrokeColor(ink).SetLineWidth(1.6).BeginPath().MoveTo(21.7, 32.3).QuadTo(24, 34.7, 26.3, 32.3).Stroke()
+	b.Restore()
 }
-
-func drawCup(d *core.Drawing, x, y float32, p Palette) {
-	d.SetLineWidth(1.6)
-	d.BeginPath().Arc(x+11, y+5, 3, -math.Pi/2, math.Pi/2, false).Stroke()
-	d.SetFillColor(p.Milk).BeginPath().RoundRectCorners(x, y, 11, 10, 1, 1, 4, 4).Fill().Stroke()
-	d.SetLineWidth(2.5).SetFillColor(p.Table)
-}
-
-// drawRoof draws the house's top: a string of lamps, more of them lit the busier the day is, and the mascot at the end.
-func drawRoof(d *core.Drawing, w, h float32, lit float64, p Palette) {
-	d.SetFillColor(p.Roof).FillRect(0, 0, w, h)
-	n := int(w / 46)
-	left, right := float32(14), w-96
-	d.SetStrokeColor(ink).SetLineWidth(2)
-	for i := range n {
-		x0, x1 := left+(right-left)*float32(i)/float32(n), left+(right-left)*float32(i+1)/float32(n)
-		d.BeginPath().MoveTo(x0, 8).QuadTo((x0+x1)/2, 17, x1, 8).Stroke()
+func (b brush) body(x, y, s float32, l Look, id string) {
+	b.Save().Translate(x, y).Scale(s, s)
+	c := at(faceTints, l.Color) & 0xffffff
+	const edge = 0x25322b
+	b.shadow(0, 3, 25, 8)
+	b.oval(0, -6, 13, 12, edge)
+	b.oval(0, -7, 11, 11, c)
+	b.oval(0, -3, 7.5, 6, 0xfff0cd)
+	for _, side := range []float32{-1, 1} {
+		b.oval(8*side, 4, 5.8, 5.5, edge)
+		b.oval(8*side, 4, 3.8, 3.4, c)
 	}
-	for i := range n {
-		x := left + (right-left)*(float32(i)+0.5)/float32(n)
-		on := float64(i) < math.Ceil(lit*float64(n))
-		if on {
-			d.SetFillColor(core.RGBA(0xffc62e, 0.25)).BeginPath().Arc(x, 18, 9, 0, 2*math.Pi, false).Fill()
-			d.SetFillColor(at([]core.Color{spark, ember, core.RGB(0x96e2c0)}, i))
-		} else {
-			d.SetFillColor(core.RGB(0x3f6a5b))
-		}
-		d.BeginPath().Arc(x, 18, 4.5, 0, 2*math.Pi, false).Fill().Stroke()
+	if id == "skills" || id == "news" {
+		b.box(-10, -8, 20, 10, 2, 0x633828)
+		b.box(-9, -7, 18, 7, 1, 0xffefc6)
+		b.line(0, -6, 0, 0, 1, 0xb78658)
+		b.line(-6, -4, -3, -4, 1, 0xb78658)
+		b.line(3, -4, 6, -4, 1, 0xb78658)
+	} else if l.Top%2 == 0 || id == "general" {
+		b.cup(-1, 1, .95, at([]uint32{0xf5ac51, 0x83b8ad, 0xfffbee}, l.Color))
 	}
-	drawShapes(d, mascot, w-82, h-61, 76, 230, ink)
-	d.SetFillColor(p.Shelf).FillRect(0, h-6, w, 6)
-	d.SetStrokeColor(p.Line).SetLineWidth(2.5).BeginPath().MoveTo(0, h-6).LineTo(w, h-6).Stroke()
+	for _, side := range []float32{-1, 1} {
+		b.oval(10*side, -5, 4.6, 4.2, edge)
+		b.oval(10*side, -5, 2.9, 2.5, c)
+	}
+	b.Restore()
 }

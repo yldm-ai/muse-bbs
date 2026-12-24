@@ -109,3 +109,65 @@ func TestSafePath(t *testing.T) {
 		}
 	}
 }
+
+func TestSeatAndBubbleClearance(t *testing.T) {
+	for _, id := range boards {
+		for _, box := range []struct {
+			w, h  float32
+			seats int
+		}{{136, 243, 3}, {150, 225, 3}, {178, 225, 3}, {215, 243, 5}, {264, 243, 5}, {280, 225, 3}} {
+			r := measureRoom(id, box.w, box.h, box.seats)
+			for i := range r.Seats {
+				x, y := r.Seat(i)
+				base, tail := r.bubbleBase(i)
+				if x < r.Step/2 || x+r.Step/2 > r.W || y+11*r.scale() >= r.plaqueY() || r.plaqueY()+54 > r.H {
+					t.Errorf("%s seat %d or plaque does not fit %+v", id, i, r)
+				}
+				if base < 42 || base+tail > y-54*r.scale()-1 {
+					t.Errorf("%s seat %d bubble or tail does not fit %+v", id, i, r)
+				}
+				for j := range r.Seats {
+					_, v := r.Seat(j)
+					if base > v-54*r.scale()-2 {
+						t.Errorf("%s bubble %d overlaps seat %d", id, i, j)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestEverySpeakerGetsATurn(t *testing.T) {
+	for _, capacity := range []int{3, 5} {
+		for count := 1; count <= len(boards); count++ {
+			last := map[int]int{}
+			seen := map[[2]int]bool{}
+			for turn := range 3 * count {
+				showing := 0
+				for index := range count {
+					group := table{Area: Area{ID: boards[index]}, Room: Room{Seats: capacity}, Order: index, Talking: count, Loud: []int{0, 2}, Turn: func() int { return turn }}
+					i := group.automatic()
+					if i < 0 {
+						continue
+					}
+					showing++
+					if prev, ok := last[index]; ok && prev == i {
+						t.Errorf("table %d repeated speaker %d", index, i)
+					}
+					last[index] = i
+					seen[[2]int{index, i}] = true
+				}
+				want := 1
+				if capacity == 5 && count >= 4 {
+					want = 2
+				}
+				if showing != want {
+					t.Errorf("%d seats, %d tables, got %d bubbles, want %d", capacity, count, showing, want)
+				}
+			}
+			if len(seen) != count*2 {
+				t.Errorf("%d tables: missed a speaker", count)
+			}
+		}
+	}
+}

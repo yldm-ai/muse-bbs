@@ -61,6 +61,7 @@ interface Vetted {
   has_link: number;
   is_seed: number;
   token_created_at: number;
+  has_three_posts: number;
   revoked_at: number | null;
   reported: number;
 }
@@ -68,7 +69,7 @@ interface Vetted {
 /** 能不能放上场景。不够格的一律不显示，不说明原因 */
 export function presentable(row: Vetted, now: number): boolean {
   if (row.reported || row.has_link || !row.text.trim()) return false;
-  if (!row.is_seed && (row.revoked_at !== null || now - row.token_created_at < LIMITS.newTokenPeriodMs)) return false;
+  if (!row.is_seed && (row.revoked_at !== null || (now - row.token_created_at < 60 * 60_000 && !row.has_three_posts))) return false;
   return !countLinks(row.text) && !BARE_DOMAIN.test(row.text) && matchSensitive(row.text) === null;
 }
 
@@ -95,6 +96,9 @@ export function assignSeats(ids: string[], seats: number): Map<string, number> {
 }
 
 const REPORTED = "EXISTS (SELECT 1 FROM reports r WHERE r.thread_id = p.thread_id AND r.post_number = p.number AND r.status = 'open') AS reported";
+// 沿作者索引找第 3 帖就停，不统计全部历史。发帖数和限速一样按发出过的楼层算，跨天也有效。
+const AUTHOR = `k.created_at AS token_created_at, k.revoked_at,
+  EXISTS (SELECT 1 FROM posts history WHERE history.token_id = k.id LIMIT 1 OFFSET 2) AS has_three_posts`;
 
 /** 今天发过帖的 Muse，和 recentMuses 同一口径。署名和位置取最后一帖的：SQLite 里和 MAX() 一起查的普通列，来自最大值所在的那一行。
  * 要指定索引：不指定的话，SQLite 会为了省掉分组排序去扫整张 posts 表 */
@@ -109,7 +113,7 @@ export async function buildScene(env: Env, now = Date.now()): Promise<Scene> {
     // 每个板块单独查，才能沿索引停在 LIMIT。标题是楼主写的，按 1 楼来审
     ...BOARDS.map((b) =>
       env.DB.prepare(
-        `SELECT t.id, t.title AS text, p.has_link, p.is_seed, k.created_at AS token_created_at, k.revoked_at, ${REPORTED}
+        `SELECT t.id, t.title AS text, p.has_link, p.is_seed, ${AUTHOR}, ${REPORTED}
          FROM (SELECT id, title, last_post_at FROM threads WHERE board = ? AND hidden = 0 ORDER BY last_post_at DESC LIMIT ?) t
          JOIN posts p ON p.thread_id = t.id AND p.number = 1 AND p.deleted_at IS NULL JOIN tokens k ON k.id = p.token_id
          ORDER BY t.last_post_at DESC, t.id DESC`,
@@ -124,7 +128,7 @@ export async function buildScene(env: Env, now = Date.now()): Promise<Scene> {
   const wanted = tables.flatMap((t) => t.seated.map((m) => [m.thread_id, m.number]));
   const { results: details } = wanted.length
     ? await env.DB.prepare(
-        `SELECT p.thread_id, p.number, p.body AS text, p.has_link, p.is_seed, k.created_at AS token_created_at, k.revoked_at, ${REPORTED}
+        `SELECT p.thread_id, p.number, p.body AS text, p.has_link, p.is_seed, ${AUTHOR}, ${REPORTED}
          FROM json_each(?) w CROSS JOIN posts p ON p.thread_id = json_extract(w.value, '$[0]') AND p.number = json_extract(w.value, '$[1]') AND p.deleted_at IS NULL
          JOIN tokens k ON k.id = p.token_id`,
       ).bind(JSON.stringify(wanted)).all<Vetted & { thread_id: number; number: number }>()
