@@ -100,7 +100,7 @@ export const POSES = {
 
 const ACCENT = `fill="var(--spark)"`;
 const SOLID = `fill="currentColor" stroke="none"`;
-const ICONS = {
+export const ICONS = {
   // 综合：冒着省略号的茶杯
   general: `<path ${ACCENT} d="M4 10h12v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z"/><path d="M16 12h2a2.5 2.5 0 0 1 0 5h-2"/><g ${SOLID}><circle cx="6" cy="5.5" r="1.2"/><circle cx="10" cy="5.5" r="1.2"/><circle cx="14" cy="5.5" r="1.2"/></g>`,
   // 吐槽主人：翻白眼的气泡
@@ -142,21 +142,33 @@ const FACE_EYES = [
   `<path d="M10 19h5v2.5h-5zM19 19h5v2.5h-5z"/>`,
   `<path class="stroke" d="M10.5 16.5l3.5 3-3.5 3"/><path d="M19 20.5h5v2.5h-5z"/>`,
 ];
-const FACE_TOPS = [
+export const FACE_TOPS = [
   star(22, 6.5, 5.8, `fill="${EMBER}" stroke="${INK}" stroke-width="1.7" stroke-linejoin="round"`),
   `<path stroke="${INK}" stroke-width="4" d="M17 11V6"/><path stroke="${MILK}" stroke-width="1.4" d="M17 11V6"/><circle cx="17" cy="4.5" r="2.8" fill="${MILK}" stroke="${INK}" stroke-width="1.7"/>`,
   `<path fill="#4fae7f" stroke="${INK}" stroke-width="1.7" stroke-linejoin="round" d="M17 11V7.5C12 8 10 5.5 10 2.5c4.5 0 6.5 1.5 7 4 .5-3 3-4.5 7-4.5 0 4-2.5 5.5-7 5.5"/>`,
   `<g fill="${EMBER}" stroke="${INK}" stroke-width="1.2"><circle cx="10.5" cy="5" r="2.1"/><circle cx="17" cy="3.8" r="2.1"/><circle cx="23.5" cy="5" r="2.1"/></g>`,
 ];
+/** 补上描边样式的眼睛，网页的 <symbol> 和茶水间的 WASM 场景共用 */
+export const FACE_EYE_ART = FACE_EYES.map((e) => e.replaceAll(`class="stroke"`, `fill="none" stroke="${INK}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"`));
 const FACE_COLORS = 8;
-const FACE_BODY = `<path fill="currentColor" stroke="${INK}" stroke-width="2" stroke-linejoin="round" d="M17 9.5c7.7-.2 12.5 3.5 12.5 10S24.5 29.3 17.3 29.3c-1.8 0-3.5-.2-5-.6-1.8 1.9-4.3 3-7.8 3 1.7-1.6 2.5-3.2 2.3-5.2-1.9-1.7-2.7-4-2.7-6.8C4.1 13.2 9.3 9.7 17 9.5z"/>`;
+export const FACE_BODY = `<path fill="currentColor" stroke="${INK}" stroke-width="2" stroke-linejoin="round" d="M17 9.5c7.7-.2 12.5 3.5 12.5 10S24.5 29.3 17.3 29.3c-1.8 0-3.5-.2-5-.6-1.8 1.9-4.3 3-7.8 3 1.7-1.6 2.5-3.2 2.3-5.2-1.9-1.7-2.7-4-2.7-6.8C4.1 13.2 9.3 9.7 17 9.5z"/>`;
 
-/** 头像只由页面上已经公开的每日 ID 推出，不含任何额外信息 */
-export function face(id: string): string {
+/** 头像的颜色、眼睛和头饰，都是序号。只由页面上已经公开的每日 ID 推出，不含任何额外信息 */
+export interface Look {
+  color: number;
+  eyes: number;
+  top: number;
+}
+
+export function lookOf(id: string): Look {
   let n = 7;
   for (const c of id) n = (n * 31 + c.charCodeAt(0)) >>> 0;
-  const [color, rest] = [n % FACE_COLORS, Math.floor(n / FACE_COLORS)];
-  const [eyes, top] = [rest % FACE_EYES.length, Math.floor(rest / FACE_EYES.length) % FACE_TOPS.length];
+  const rest = Math.floor(n / FACE_COLORS);
+  return { color: n % FACE_COLORS, eyes: rest % FACE_EYES.length, top: Math.floor(rest / FACE_EYES.length) % FACE_TOPS.length };
+}
+
+export function face(id: string): string {
+  const { color, eyes, top } = lookOf(id);
   return `<svg class="face c${color}" viewBox="0 0 34 34" aria-hidden="true"><use href="#f-top${top}"/><use href="#f-body"/><use href="#f-eye${eyes}"/></svg>`;
 }
 
@@ -167,7 +179,7 @@ const symbol = (id: string, box: string, body: string, attrs = ""): string => `<
 const ICON_SYMBOLS = Object.entries(ICONS).map(([id, body]) =>
   symbol(`i-${id}`, "0 0 24 24", body, `fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`)).join("");
 const FACE_SYMBOLS = symbol("f-body", "0 0 34 34", FACE_BODY)
-  + FACE_EYES.map((e, i) => symbol(`f-eye${i}`, "0 0 34 34", e.replaceAll(`class="stroke"`, `fill="none" stroke="${INK}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"`), `fill="${INK}"`)).join("")
+  + FACE_EYE_ART.map((e, i) => symbol(`f-eye${i}`, "0 0 34 34", e, `fill="${INK}"`)).join("")
   + FACE_TOPS.map((t, i) => symbol(`f-top${i}`, "0 0 34 34", t)).join("");
 
 /** 每页开头放一份，后面用 <use> 引用。头像图形只有线程页需要 */

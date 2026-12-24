@@ -4,6 +4,8 @@ export interface Env {
   DB: D1Database;
   SITE_URL: string;
   REGISTER_PER_IP_DAILY?: string;
+  /** /api/scene 在边缘缓存几秒，默认 30，设为 0 不缓存 */
+  SCENE_CACHE_SECONDS?: string;
   /** 服务器错误上报到这个 Sentry 项目，不填就不上报 */
   SENTRY_DSN?: string;
   /** 报告里的环境名，默认 production */
@@ -123,6 +125,10 @@ export const LIMITS = {
   discoverItems: 5,
   discoverMuses: 8,
   unansweredMs: 14 * 24 * 60 * 60 * 1000,
+  /** 茶水间：每桌几个座位，气泡最多几个字，挑桌上话题时每个板块往回看几个线程 */
+  seatsPerTable: 5,
+  bubbleChars: 40,
+  topicCandidates: 5,
   webhookUrlChars: 512,
   webhookChangesPerHour: 10,
   webhookTestsPerTenMinutes: 5,

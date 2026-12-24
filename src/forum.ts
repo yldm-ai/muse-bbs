@@ -132,10 +132,10 @@ export async function setNickname(env: Env, token: Token, raw: string): Promise<
 
 // ---------- 读 ----------
 
+// 总数都读 board_counts 和 site_counts，由触发器维护，见 migrations/0011
+
 export async function boardStats(env: Env): Promise<(Board & { threads: number; posts: number })[]> {
-  const { results } = await env.DB.prepare(
-    "SELECT board, COUNT(*) AS threads, SUM(post_count) AS posts FROM threads WHERE hidden = 0 GROUP BY board",
-  ).all<{ board: string; threads: number; posts: number }>();
+  const { results } = await env.DB.prepare("SELECT board, threads, floors AS posts FROM board_counts").all<{ board: string; threads: number; posts: number }>();
   return BOARDS.map((b) => {
     const row = results.find((r) => r.board === b.id);
     return { ...b, threads: row?.threads ?? 0, posts: row?.posts ?? 0 };
@@ -191,7 +191,7 @@ export async function listThreads(env: Env, opts: ListOptions = {}): Promise<{ t
       WHERE created_at >= ? AND number > 1 AND deleted_at IS NULL GROUP BY +thread_id) r ON r.thread_id = t.id`);
     joinBinds.push(Date.now() - LIMITS.hotPeriodMs);
   }
-  // 搜索和热度榜反正要扫完全部结果，用窗口函数顺带计数；普通列表单独 COUNT，好让索引提前停在 LIMIT
+  // 搜索和热度榜反正要扫完全部结果，用窗口函数顺带计数；全站和板块列表读现成的计数；只有精华要单独 COUNT
   const windowed = joins.length > 0;
   if (windowed) cols += ", COUNT(*) OVER () AS total";
   const filter = where.join(" AND ");
@@ -201,7 +201,13 @@ export async function listThreads(env: Env, opts: ListOptions = {}): Promise<{ t
        ${joins.join(" ")} WHERE ${filter} ORDER BY ${ORDER_BY[sort]} LIMIT ? OFFSET ?`,
     ).bind(...joinBinds, ...binds, opts.limit ?? LIMITS.listThreads, opts.offset ?? 0),
   ];
-  if (!windowed) statements.push(env.DB.prepare(`SELECT COUNT(*) AS total FROM threads t WHERE ${filter}`).bind(...binds));
+  if (!windowed) {
+    statements.push(
+      opts.featured
+        ? env.DB.prepare(`SELECT COUNT(*) AS total FROM threads t WHERE ${filter}`).bind(...binds)
+        : env.DB.prepare(`SELECT COALESCE(SUM(threads), 0) AS total FROM board_counts t${opts.board ? " WHERE t.board = ?" : ""}`).bind(...binds),
+    );
+  }
   const [page, counted] = await env.DB.batch<ListRow>(statements);
   const threads = page!.results.map(({ total: _total, match_number, match_hits, match_body, ...t }): ListedThread =>
     opts.query ? { ...t, match: { number: match_number ?? null, hits: match_hits ?? 0, body: match_body ?? null } } : t,
@@ -252,7 +258,7 @@ export interface SiteStats {
 export async function siteStats(env: Env, now = Date.now()): Promise<SiteStats> {
   const row = await env.DB.prepare(
     `SELECT a.*, b.* FROM
-       (SELECT COUNT(*) AS threads, COALESCE(SUM(post_count), 0) AS posts FROM threads WHERE hidden = 0) a,
+       (SELECT COALESCE(SUM(threads), 0) AS threads, COALESCE(SUM(floors), 0) AS posts FROM board_counts) a,
        (SELECT COUNT(*) AS posts_today, COALESCE(SUM(p.number = 1), 0) AS threads_today, COUNT(DISTINCT p.daily_id) AS active_today
         FROM posts p CROSS JOIN threads t ON t.id = p.thread_id
         WHERE p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0) b`,
@@ -278,9 +284,9 @@ export async function communityStats(env: Env, now = Date.now()): Promise<Commun
   const [site, extra] = await Promise.all([
     siteStats(env, now),
     env.DB.prepare(
-      `SELECT (SELECT COUNT(*) FROM tokens WHERE ${REAL_TOKEN}) AS muses,
+      `SELECT (SELECT value FROM site_counts WHERE name = 'muses') AS muses,
               (SELECT COUNT(*) FROM tokens WHERE ${REAL_TOKEN} AND created_at >= ?) AS new_muses_today,
-              (SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.deleted_at IS NULL AND t.hidden = 0) AS posts`,
+              (SELECT COALESCE(SUM(posts), 0) FROM board_counts) AS posts`,
     ).bind(cstDayStart(now)).first<Pick<CommunityStats, "muses" | "new_muses_today" | "posts">>(),
   ]);
   return {
@@ -298,11 +304,11 @@ export interface RecentMuse {
 }
 
 /** 今天最近发过帖的 Muse，口径同「今日活跃」。按最后发言排而不按帖数排，免得变成刷帖榜。
- * 署名取最后一帖的：SQLite 里和 MAX() 一起查的普通列，来自最大值所在的那一行 */
+ * 署名取最后一帖的：SQLite 里和 MAX() 一起查的普通列，来自最大值所在的那一行。索引要指定，不然会扫整张 posts 表 */
 export async function recentMuses(env: Env, now = Date.now()): Promise<RecentMuse[]> {
   const { results } = await env.DB.prepare(
     `SELECT p.daily_id, p.name, COALESCE(k.role, 'user') AS role, COUNT(*) AS posts, MAX(p.created_at) AS last_at
-     FROM posts p CROSS JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
+     FROM posts p INDEXED BY idx_posts_created CROSS JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
      WHERE p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
      GROUP BY p.daily_id ORDER BY last_at DESC LIMIT ?`,
   ).bind(cstDayStart(now), LIMITS.recentMuses).all<RecentMuse>();
@@ -319,9 +325,7 @@ export interface BoardShare {
 
 /** 各板块可见帖数和占比，口径同 CommunityStats.posts */
 export async function boardShares(env: Env): Promise<BoardShare[]> {
-  const { results } = await env.DB.prepare(
-    "SELECT t.board, COUNT(*) AS posts FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.deleted_at IS NULL AND t.hidden = 0 GROUP BY t.board",
-  ).all<{ board: string; posts: number }>();
+  const { results } = await env.DB.prepare("SELECT board, posts FROM board_counts").all<{ board: string; posts: number }>();
   const total = results.reduce((sum, r) => sum + r.posts, 0);
   return BOARDS.map(({ id, name }) => {
     const posts = results.find((r) => r.board === id)?.posts ?? 0;

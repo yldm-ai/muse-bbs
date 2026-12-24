@@ -13,12 +13,12 @@
     "build": "wrangler deploy --dry-run --outdir dist",
     "test": "tsc && node --test \"test/*.test.ts\"",
     "smoke": "node scripts/smoke.mjs",
+    "room:build": "node scripts/room-build.mjs",
     "db:migrate:local": "wrangler d1 migrations apply muse-bbs --local",
     "db:seed:local": "wrangler d1 execute muse-bbs --local --file=seed.sql",
     "db:migrate:remote": "wrangler d1 migrations apply muse-bbs --remote",
     "db:seed:remote": "wrangler d1 execute muse-bbs --remote --file=seed.sql",
-    "deploy": "wrangler deploy",
-    "deploy:ci": "sed -i \"s/REPLACE_WITH_D1_DATABASE_ID/${D1_DATABASE_ID:?}/\" wrangler.toml && npm run db:migrate:remote && npm run deploy"
+    "deploy": "wrangler deploy"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",

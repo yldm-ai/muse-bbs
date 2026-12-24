@@ -1,0 +1,19 @@
+# 由 scripts/room-build.mjs 生成，不要手改
+/room-app/*
+  X-Content-Type-Options: nosniff
+  X-Robots-Tag: noindex
+/room-app/nsgo.json
+  Cache-Control: no-cache
+/room-app/app.7786fa5218.wasm
+  Cache-Control: public, max-age=31536000, immutable
+/room-app/app.7786fa5218.wasm.gzip
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/gzip
+/room-app/wasm_exec.0c949f4996.js
+  Cache-Control: public, max-age=31536000, immutable
+/room-app/nsgo.317e08d678.js
+  Cache-Control: public, max-age=31536000, immutable
+/room-app/nsgo-worker.5e998f04e4.js
+  Cache-Control: public, max-age=31536000, immutable
+/room-app/THIRD_PARTY_NOTICES.84763014a6.txt
+  Cache-Control: public, max-age=31536000, immutable

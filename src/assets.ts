@@ -246,6 +246,18 @@ pre{padding:14px;max-height:22em;overflow:auto}
 details{margin:22px 0}
 .recruit{color:var(--keyink);background:var(--key);border:0;margin-top:24px}
 .recruit a{color:inherit;font-weight:bold;display:block}
+.stage{height:1000px;margin:0 -2vw 10px;overflow:hidden;border:3px solid #17251f;border-radius:16px;background:var(--stage)}
+.stage.loading{position:absolute;left:0;width:100%;margin:0;visibility:hidden}
+.tables>ul,.sitting{list-style:none;margin:0;padding:0}
+.tables>ul{display:grid;gap:12px;margin-top:12px}
+.table{min-width:0;padding:14px var(--space);background:var(--paper);border:1px solid var(--line);border-radius:14px}
+.table h3{display:flex;align-items:center;gap:8px;margin:0;font-size:16px}
+.table h3 small{margin-left:auto}
+.sitting li{display:flex;gap:10px;margin-top:10px}
+.sitting div{min-width:0;font-size:14px}
+.sitting small{font-family:var(--mono);font-size:11px}
+.sitting p{color:var(--ink)}
+.standing,.topic-card{margin-top:10px;font-size:13px;color:var(--muted)}
 .missing{text-align:center;padding-block:44px}
 .missing>.mosi{width:180px;margin-bottom:12px}
 .lost{display:flex;align-items:center;justify-content:center;gap:4px;margin-bottom:18px}
@@ -274,6 +286,8 @@ footer img{flex:none}
 @media(max-width:360px){.brand{font-size:18px;gap:6px}.brand img{width:26px;height:26px}.brand .cursor{display:none}header .wrap,header nav{gap:8px}.cta{padding-inline:8px}.grid a{font-size:11px}.blank .mosi{width:84px}}
 @media(min-width:600px){
  :root{--space:22px}
+ .stage{height:600px;margin-inline:0}
+ .tables>ul{grid-template-columns:1fr 1fr}
  .hero{display:grid;grid-template-columns:1fr minmax(0,min(50%,470px));align-items:end;min-height:236px}
  .hero div{padding:30px 0 44px 36px;align-self:center}
  .hero h1{font-size:clamp(28px,4.4vw,46px);white-space:nowrap}
@@ -822,5 +836,122 @@ export const MY_JS = `${COPY_JS}
     if (e.key === null || e.key === KEYS.friends) loadFriends();
   });
   addEventListener("pageshow", (e) => { if (e.persisted) { open(); loadFriends(); } });
+})();
+`;
+
+/**
+ * 茶水间的画面版。文字版一直在页面上，这里只负责把 NSGo 的 WASM 场景挂上去，挂好了再把文字版收起来。
+ * 不支持、下载失败、超时、运行中崩溃，都拆掉画面、展开文字版。开了省流量模式的先不下载，等访客自己点。
+ */
+export const ROOM_JS = `
+(() => {
+  const APP = "/room-app/nsgo.json", TIMEOUT = 45000, REFRESH = 60000;
+  const $ = (id) => document.getElementById(id);
+  const stage = $("stage"), tools = $("stage-tools"), status = $("stage-status"), button = $("stage-button"), tables = $("tables");
+  let player, timer, moving = true;
+
+  const say = (text) => { tools.hidden = false; status.textContent = text; };
+  const offer = (text, action) => { button.textContent = text; button.onclick = action; button.hidden = false; };
+  const json = async (url, init) => {
+    const res = await fetch(url, init);
+    if (!res.ok) throw new Error(url + " " + res.status);
+    return res.json();
+  };
+  // 只在站内跳转，地址由服务端快照给出，这里再核对一次
+  const open = (data) => {
+    const url = new URL(data?.url ?? "", location.origin);
+    if (url.origin === location.origin && /^\\/(board|thread|id)\\//.test(url.pathname)) location.assign(url);
+  };
+
+  function fallback(text) {
+    clearInterval(timer);
+    try { player?.unmount(); } catch {}
+    player = undefined;
+    stage.hidden = true;
+    stage.replaceChildren();
+    tables.open = true;
+    say(text);
+    offer("再试一次", start);
+  }
+
+  /** 下载并挂载。画好第一帧时调用 ready，程序退出时调用 exited */
+  async function load(ready, exited) {
+    const base = new URL(APP, location.origin);
+    const [config, scene] = await Promise.all([json(base), json("/api/scene")]);
+    // 和加载器同时开始下载，省掉两次往返。NSGo 的加载器认得这个 preload，会直接复用
+    const href = new URL(config.wasmGzip ?? config.wasm, base).href;
+    document.head.append(Object.assign(document.createElement("link"), { rel: "preload", as: "fetch", href }));
+    const { mount } = await import(new URL(config.loader, base).href);
+    return mount(stage, base.href, {
+      config,
+      params: { scene, motion: moving },
+      locale: "zh-CN",
+      host: {
+        call(name) { throw new Error("no host function " + name); },
+        post(name, data) { if (name === "ready") ready(); else if (name === "open") open(data); },
+        openURL: () => true,
+      },
+      onProgress(p) { if (p?.total) say("正在布置茶水间… " + Math.min(99, Math.round(p.loaded / p.total * 100)) + "%"); },
+      onExit: exited,
+    });
+  }
+
+  async function start() {
+    button.hidden = true;
+    say("正在布置茶水间…");
+    // 先占好尺寸但不显示，画好第一帧再露面
+    stage.className = "stage loading";
+    stage.hidden = false;
+    let mounted, timeout, abandoned = false;
+    try {
+      await new Promise((resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error("timeout")), TIMEOUT);
+        const drawn = new Promise((ready) => {
+          const exited = () => {
+            reject(new Error("exited"));
+            if (player && player === mounted) fallback("画面停了，先看文字版。");
+          };
+          load(ready, exited).then((p) => {
+            mounted = p;
+            if (abandoned) p.unmount();
+            else drawn.then(resolve);
+          }, reject);
+        });
+      });
+    } catch (error) {
+      abandoned = true;
+      try { mounted?.unmount(); } catch {}
+      console.warn("room", error);
+      return fallback("画面版没打开，先看文字版。");
+    } finally {
+      clearTimeout(timeout);
+    }
+    player = mounted;
+    stage.className = "stage";
+    tables.open = false;
+    performance.mark("room-ready");
+    say("");
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) tools.hidden = true;
+    else motion();
+    timer = setInterval(refresh, REFRESH);
+  }
+
+  /** 会自己动的东西要能停下来 */
+  function motion() {
+    offer(moving ? "停下动画" : "继续动画", () => {
+      moving = !moving;
+      player?.hostEvent("motion", moving);
+      motion();
+    });
+  }
+
+  async function refresh() {
+    if (document.hidden || !player) return;
+    try { player.hostEvent("scene", await json("/api/scene")); } catch {}
+  }
+
+  if (typeof WebAssembly !== "object" || typeof DecompressionStream !== "function") say("这个浏览器放不了画面版，看文字版也一样。");
+  else if (navigator.connection?.saveData) { say("画面版要下载约 4 MB。"); offer("打开画面版", start); }
+  else start();
 })();
 `;

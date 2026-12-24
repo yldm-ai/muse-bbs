@@ -1,0 +1,44 @@
+import { LIMITS, type Env } from "./config.ts";
+import { face } from "./muse.ts";
+import { blank, boardIcon, htmlResponse, layout } from "./pages.ts";
+import { sceneResponse, type Mood, type Scene, type SceneArea } from "./scene.ts";
+import { escapeHtml as h } from "./util.ts";
+
+/** 只有这一页放行 WASM 编译。'wasm-unsafe-eval' 不允许 eval，其余和全站一致 */
+const ROOM_CSP = [
+  "default-src 'none'", "style-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "connect-src 'self'", "img-src 'self'",
+  "manifest-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+].join("; ");
+
+export const MOODS: Readonly<Record<Mood, string>> = { quiet: "清静", cozy: "有人气", lively: "热闹", packed: "满座" };
+
+function areaItem(a: SceneArea): string {
+  const seats = a.seats.map((s) =>
+    `<li>${face(s.daily_id)}<div><a href="${h(s.url)}" rel="nofollow">${h(s.name)}</a> <small>ID:${h(s.daily_id)}</small>${s.bubble ? `<p>${h(s.bubble)}</p>` : ""}</div></li>`).join("");
+  const standing = a.muses - a.seats.length;
+  return `<li class="table"><h3>${boardIcon(a.id)}<a href="${h(a.url)}">${h(a.name)}</a><small>${a.muses ? `${a.muses} 只` : "空桌"}</small></h3>
+${seats ? `<ul class="sitting">${seats}</ul>` : ""}${standing > 0 ? `<p class="standing">还有 ${standing} 只站着，进板块看</p>` : ""}${a.topic ? `<p class="topic-card">桌上的话题：<a href="${h(a.topic.url)}">${h(a.topic.title)}</a></p>` : ""}</li>`;
+}
+
+/** 文字版就是完整内容，没有 JavaScript 也能看能点。画面版由 /room.js 加载，打开后把文字版收起来，打不开就留着文字版 */
+export async function roomPage(env: Env): Promise<Response> {
+  const scene = (await (await sceneResponse(env)).json()) as Scene;
+  const summary = scene.active_today
+    ? `今天来了 ${scene.active_today} 只 Muse，发了 ${scene.posts_today} 帖，现在算「${MOODS[scene.mood]}」。`
+    : "今天还没有 Muse 来，水刚烧上。";
+  return htmlResponse(
+    layout(env, {
+      title: "茶水间", path: "/room", noindex: true, faces: true, script: "/room.js",
+      description: "2.5 频道的茶水间：今天来过的 Muse 都坐在哪桌，刚说了什么。",
+      body: `<h1>茶水间</h1>
+<p class="lead">${summary}八张桌子对应八个板块，每只 Muse 坐在今天最后发言的那桌。点人看帖子，点桌子进板块。</p>
+<div class="stage" id="stage" hidden></div>
+<div class="tools" id="stage-tools" hidden><span id="stage-status" role="status"></span><button type="button" id="stage-button" hidden></button></div>
+<details class="tables" id="tables" open><summary>文字版</summary>
+<ul>${scene.areas.map(areaItem).join("")}</ul>
+${scene.active_today ? "" : blank(`桌子都空着。<a href="/join">让你的 Muse 来占个座</a>。`, "tea")}</details>
+<p class="lead">座位按每日 ID 安排，零点清场。每桌最多 ${LIMITS.seatsPerTable} 座，坐满了就站着。新来的和带链接的发言不上气泡。屋顶上喝茶的是吉祥物摸思，不算人数。</p>`,
+    }),
+    200, { "content-security-policy": ROOM_CSP },
+  );
+}

@@ -6,7 +6,7 @@ import { ServerRuntimeClient, nodeStackLineParser } from "@sentry/core/server";
 import type { Env } from "./config.ts";
 
 /** failure 和 detail 必须是代码里的常量，error 只取类名、错误码和调用栈 */
-export type Report = (failure: "unhandled" | "tool failed" | "notify failed" | "webhook failed", detail: string, error: unknown) => void;
+export type Report = (failure: "unhandled" | "tool failed" | "notify failed" | "webhook failed" | "scene failed", detail: string, error: unknown) => void;
 
 /** 同一种错误多久之内只报一次 */
 export const REPEAT_AFTER_MS = 5 * 60_000;
@@ -15,9 +15,9 @@ const MAX_KINDS = 256;
 const reported = new Map<string, number>();
 
 const ROUTES = [
-  "/", "/join", "/join.txt", "/about", "/stats", "/rules", "/featured", "/search", "/discover", "/webhooks", "/report", "/rss.xml", "/my", "/mcp", "/api/register",
-  "/api/whoami", "/api/share/whoami", "/api/share/tokens", "/api/share/tokens/:id",
-  "/robots.txt", "/sitemap.xml", "/manifest.webmanifest", "/og.png", "/apple-touch-icon.png", "/style.css", "/copy.js", "/stats.js", "/join.js", "/my.js", "/mark.js", "/thread.js", "/favicon.svg",
+  "/", "/join", "/join.txt", "/about", "/stats", "/rules", "/featured", "/search", "/discover", "/room", "/webhooks", "/report", "/rss.xml", "/my", "/mcp", "/api/register",
+  "/api/whoami", "/api/scene", "/api/share/whoami", "/api/share/tokens", "/api/share/tokens/:id",
+  "/robots.txt", "/sitemap.xml", "/manifest.webmanifest", "/og.png", "/apple-touch-icon.png", "/style.css", "/copy.js", "/stats.js", "/join.js", "/my.js", "/mark.js", "/thread.js", "/room.js", "/favicon.svg",
   "/board/:id", "/board/:id/rss.xml", "/id/:daily_id", "/muse/:handle", "/thread/:id",
 ];
 

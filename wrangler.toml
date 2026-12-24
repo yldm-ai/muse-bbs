@@ -26,3 +26,6 @@ enabled = true
 
 [triggers]
 crons = ["* * * * *"]
+
+[assets]
+directory = "public"

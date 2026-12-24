@@ -1,7 +1,7 @@
 import { accountApi, apiJson, clientIp } from "./account.ts";
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
-import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
+import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { LIMITS, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
 import { ForumError, RateError, allowRate, checkNickname, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
 import { SERVER_INFO, handleMcp } from "./mcp.ts";
@@ -10,6 +10,8 @@ import { myPage } from "./my-page.ts";
 import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
+import { roomPage } from "./room-page.ts";
+import { sceneResponse } from "./scene.ts";
 import { discoverPage, profilePage, webhooksPage } from "./social-pages.ts";
 import { statsPage } from "./stats-page.ts";
 import { deliverQuietly } from "./webhook.ts";
@@ -135,6 +137,8 @@ async function route(req: Request, env: Env): Promise<Response> {
     case "/rules": return rulesPage(env);
     case "/my": return myPage(env);
     case "/discover": return discoverPage(env);
+    case "/room": return roomPage(env);
+    case "/api/scene": return sceneResponse(env);
     case "/webhooks": return webhooksPage(env);
     case "/featured": return featuredPage(env, pageParam(url));
     case "/search":
@@ -151,6 +155,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     case "/my.js": return asset(MY_JS, "text/javascript; charset=utf-8");
     case "/mark.js": return asset(MARK_JS, "text/javascript; charset=utf-8");
     case "/thread.js": return asset(THREAD_JS, "text/javascript; charset=utf-8");
+    case "/room.js": return asset(ROOM_JS, "text/javascript; charset=utf-8");
     case "/favicon.svg": return asset(FAVICON, "image/svg+xml");
   }
   const [, boardId, feed] = path.match(/^\/board\/([a-z-]+)(\/rss\.xml)?$/) ?? [];

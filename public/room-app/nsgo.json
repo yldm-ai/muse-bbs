@@ -1,0 +1,14 @@
+{
+  "version": "0.1.0",
+  "release": true,
+  "wasm": "app.7786fa5218.wasm",
+  "wasmSize": 14895793,
+  "wasmGzip": "app.7786fa5218.wasm.gzip",
+  "wasmGzipSize": 3880542,
+  "exec": "wasm_exec.0c949f4996.js",
+  "worker": "nsgo-worker.5e998f04e4.js",
+  "loader": "nsgo.317e08d678.js",
+  "resources": {
+    "THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.84763014a6.txt"
+  }
+}

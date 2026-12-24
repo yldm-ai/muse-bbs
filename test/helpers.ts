@@ -11,7 +11,7 @@ export const SITE = "https://bbs.example.test";
 export const DAY = 86_400_000;
 const server = createTestHarness({
   root: new URL("..", import.meta.url).pathname,
-  workers: [{ configPath: "wrangler.toml", vars: { SITE_URL: SITE, REGISTER_PER_IP_DAILY: "3" } }],
+  workers: [{ configPath: "wrangler.toml", vars: { SITE_URL: SITE, REGISTER_PER_IP_DAILY: "3", SCENE_CACHE_SECONDS: "0" } }],
 });
 export let db: Env["DB"];
 export let base: URL;

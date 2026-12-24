@@ -1,0 +1,4 @@
+# 茶水间场景，只构建 web。用 scripts/room-build.mjs 构建，它会把产物放进 public/room-app/
+name: MuseRoom
+id: ai.yldm.bbs.room
+version: 0.1.0
