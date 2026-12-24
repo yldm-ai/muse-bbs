@@ -323,12 +323,12 @@ func (t table) Render(cx *core.Scope) core.Node {
 		}})
 	}
 
-	// Generous character canvas in 230x190 SVG space so spark tips, bottom-left tails, legs, and compact props never clip.
+	// Generous character canvas in local plush space (torso -50..+50, height 0..132) so waving arms and low props never clip.
 	const (
-		svgMinX = float32(16)
-		svgMinY = float32(-8)
-		svgW    = float32(190)
-		svgH    = float32(200)
+		plushMinX = float32(-78)
+		plushMinY = float32(-6)
+		plushW    = float32(160)
+		plushH    = float32(144)
 	)
 	for _, i := range seatOrder {
 		if hasTable && !tableDrawn && seatY[i] > tableY {
@@ -344,8 +344,8 @@ func (t table) Render(cx *core.Scope) core.Node {
 		} else if float32(s.Seat) > mid {
 			lookDir = -1
 		}
-		// Position the unified character canvas relative to the hit box so the whole bubble body + limbs bob gently together.
-		canvasBox := frame((svgMinX-24)*k, svgMinY*k, svgW*k, svgH*k)
+		// Position the unified character canvas relative to the hit box so the whole plush body + limbs bob gently together.
+		canvasBox := frame((plushMinX+54)*k, plushMinY*k, plushW*k, plushH*k)
 		canvasBox.Animated = &core.AnimatedStyle{TranslateY: t.Nods[(t.Index+s.Seat)%2]}
 		canvasBox.PointerEvents = core.PointerEventsNone
 		seatIdx := s.Seat
@@ -354,7 +354,7 @@ func (t table) Render(cx *core.Scope) core.Node {
 			Style: frame(hitL, hitT, hitW, hitH), Point: point(i),
 			Children: []core.Node{core.View{Style: canvasBox, Children: []core.Node{
 				core.Canvas{Style: cover, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) {
-					brush{d, t.Dark}.museCharacter(look, k, svgMinX, svgMinY, r.ID, seatIdx, lookDir)
+					brush{d, t.Dark}.plushMuse(look, k, plushMinX, plushMinY, r.ID, seatIdx, lookDir, false)
 				}},
 			}}},
 		})

@@ -106,8 +106,8 @@ small,.meta,.head,footer,.lead,.gone,.thread-lead{font-size:13px;font-weight:400
 .blank .mosi{width:104px}
 .blank p{min-width:0}
 .post{margin:20px 0;scroll-margin:20px}
-.face{width:38px;height:38px;color:var(--spark)}
-.c1{color:#ff9f87}.c2{color:#96e2c0}.c3{color:#a9cdf7}.c4{color:#d3bdf5}.c5{color:#ffe9b0}.c6{color:#c8de74}.c7{color:#f7b5d0}
+.face{width:38px;height:38px;color:#dfd1bc}
+.c1{color:#e7dcc9}.c2{color:#d7c6ae}.c3{color:#d3c2ab}.c4{color:#e4d3c2}.c5{color:#cbb9a1}.c6{color:#ded0bc}.c7{color:#d9cab5}
 .ghost{color:var(--muted)}
 .head{position:relative;padding:0 40px 0 48px;min-height:40px;align-content:center;gap:2px 8px}
 .head .face{position:absolute;left:0;top:0}

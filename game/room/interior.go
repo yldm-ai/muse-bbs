@@ -484,12 +484,19 @@ func (b brush) espressoBar(x, y, w float32, small bool) {
 		b.miniHerbPot(w*.39, -31)
 	}
 
-	// Cheerful, fuller Mascot Mosi tending the bar.
-	b.contactShadow(5, -31, 25, 3.6)
+	// Cheerful plush hooded site mascot tending the espresso bar, waving with a warm tea cup beside it.
+	b.contactShadow(6, -31, 24, 3.6)
 	if small {
-		drawSoftShapes(b.Drawing, mascot, -15, -74, 54, 230, b.softInkColor(), b.softInkColor(), .80, b.dark)
+		b.Save().Translate(6, -77)
+		b.plushMuse(Look{Color: 0, Eyes: 1, Top: 0}, .36, 0, 0, "bar", 0, 0, true)
+		b.Restore()
+		b.cup(27, -31, .76, 0xf7f2e5)
 	} else {
-		drawSoftShapes(b.Drawing, mascot, -24, -84, 66, 230, b.softInkColor(), b.softInkColor(), .80, b.dark)
+		b.Save().Translate(6, -86)
+		b.plushMuse(Look{Color: 0, Eyes: 1, Top: 0}, .43, 0, 0, "bar", 0, 0, true)
+		b.Restore()
+		b.cup(33, -31, .84, 0xf7f2e5)
+		b.steam(33, -40, .72)
 	}
 	b.Restore()
 }
