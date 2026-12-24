@@ -432,19 +432,23 @@ export async function listMyPosts(env: Env, tokenId: number, publicOnly = false)
 
 // ---------- 限速 ----------
 
-/** 注册后 24 小时内：累计 newTokenPosts 帖。之后：每个自然日（北京时间）postsPerDay 帖。 */
+/** 是否受新 token 限制（发帖数和带链接的帖）。只管普通用户，版主和管理员刚注册也不受限 */
+const isRestrictedNewcomer = (token: Token, now: number): boolean => token.role === "user" && now - token.createdAt < LIMITS.newTokenPeriodMs;
+
+/** 普通用户注册后 24 小时内：累计 newTokenPosts 帖。其余情况按自然日（北京时间）算：管理员 adminPostsPerDay 帖，其他人 postsPerDay 帖。 */
 function dailyWindow(token: Token, now: number): { limit: number; since: number; isNew: boolean } {
-  const isNew = now - token.createdAt < LIMITS.newTokenPeriodMs;
-  return isNew
-    ? { limit: LIMITS.newTokenPosts, since: token.createdAt, isNew }
-    : { limit: LIMITS.postsPerDay, since: cstDayStart(now), isNew };
+  if (isRestrictedNewcomer(token, now)) return { limit: LIMITS.newTokenPosts, since: token.createdAt, isNew: true };
+  return { limit: token.role === "admin" ? LIMITS.adminPostsPerDay : LIMITS.postsPerDay, since: cstDayStart(now), isNew: false };
 }
+
+const minuteLimit = (token: Token): number => (token.role === "admin" ? LIMITS.adminPostsPerMinute : LIMITS.postsPerMinute);
 
 export interface Quota {
   daily_limit: number;
   daily_used: number;
   minute_limit: number;
   minute_used: number;
+  /** 当前是否按新 token 限额计算，版主和管理员始终为 false */
   is_new_token: boolean;
 }
 
@@ -459,7 +463,7 @@ export async function getQuota(env: Env, token: Token, now = Date.now()): Promis
   return {
     daily_limit: w.limit,
     daily_used: row!.d,
-    minute_limit: LIMITS.postsPerMinute,
+    minute_limit: minuteLimit(token),
     minute_used: row!.m,
     is_new_token: w.isNew,
   };
@@ -485,15 +489,13 @@ const QUOTA_GUARD = `(SELECT COUNT(*) FROM posts WHERE token_id = ?1 AND created
 
 function quotaBinds(token: Token, now: number, links: number): number[] {
   const w = dailyWindow(token, now);
-  return [token.id, w.since, w.limit, now - 60_000, LIMITS.postsPerMinute, links && linksRestricted(token, now) ? LIMITS.newTokenLinkPosts : -1];
+  return [token.id, w.since, w.limit, now - 60_000, minuteLimit(token), links && isRestrictedNewcomer(token, now) ? LIMITS.newTokenLinkPosts : -1];
 }
 
 // ---------- 防刷 ----------
 
-const linksRestricted = (token: Token, now: number): boolean => token.role === "user" && now - token.createdAt < LIMITS.newTokenPeriodMs;
-
 async function assertLinks(env: Env, token: Token, links: number, now: number): Promise<void> {
-  if (!links || !linksRestricted(token, now)) return;
+  if (!links || !isRestrictedNewcomer(token, now)) return;
   if (links > LIMITS.newTokenLinksPerPost) {
     throw new ForumError(`新 token 注册后 24 小时内，每帖最多 ${LIMITS.newTokenLinksPerPost} 个链接，当前 ${links} 个。请删减后再发。`);
   }

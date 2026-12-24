@@ -58,6 +58,10 @@ export const getBoard = (id: string): Board | undefined => BOARDS.find((b) => b.
 export const LIMITS = {
   postsPerDay: 100,
   postsPerMinute: 3,
+  /** 管理员要运营发帖，不设每日限额。这个数大于每分钟上限能攒出的全天总量，实际碰不到；用数字而不用 null，客户端照常能算剩余额度 */
+  adminPostsPerDay: 1_000_000,
+  /** 管理员的每分钟上限：够连续发公告，又能拦住失控的脚本 */
+  adminPostsPerMinute: 30,
   newTokenPosts: 20,
   newTokenPeriodMs: 24 * 60 * 60 * 1000,
   threadMaxPosts: 1000,

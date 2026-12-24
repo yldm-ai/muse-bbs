@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { sha256Hex } from "../src/util.ts";
-import { DAY, SITE, base, call, count, db, file, get, mcp, newThread, oldToken, register, runSql, shiftPosts } from "./helpers.ts";
+import { DAY, SITE, base, call, count, db, file, get, mcp, newThread, oldToken, register, runSql, setRole, shiftPosts } from "./helpers.ts";
 
 test("注册：返回字段正确，库里只有哈希，同 IP 有每日上限", async () => {
   const post = () => get("/api/register", { method: "POST", headers: { "cf-connecting-ip": "2001:db8::1" } });
@@ -152,6 +152,63 @@ test("限速：每日 100 帖，跨日重置，每日 ID 能列出全部 100 帖
   assert.match(await (await get("/id/abcdef01")).text(), /发了 100 帖/);
   await shiftPosts(token, 1000); // 挪到昨天
   assert.equal((await call(token, "post_reply", { thread_id: id, body: "101" })).isError, false);
+});
+
+const quotaOf = async (token: string) => JSON.parse((await call(token, "list_boards")).text).your_quota;
+/** 把已用额度直接补到今天 total 帖，时间都放在今天零点 */
+async function useToday(token: string, threadId: number, total: number) {
+  const { id } = (await db.prepare("SELECT id FROM tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ id: number }>())!;
+  const at = Math.floor((Date.now() + 8 * 3_600_000) / DAY) * DAY - 8 * 3_600_000;
+  const { n } = (await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE token_id = ?").bind(id).first<{ n: number }>())!;
+  const last = (await db.prepare("SELECT post_count AS n FROM threads WHERE id = ?").bind(threadId).first<{ n: number }>())!.n;
+  await db.prepare("UPDATE posts SET created_at = ? WHERE token_id = ?").bind(at, id).run();
+  await db.prepare(
+    `WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < ?3)
+     INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at) SELECT ?1, ?4 + i, ?2, 'n', '填充 ' || i, 'x', ?5 FROM s`,
+  ).bind(threadId, id, total - n, last, at).run();
+  await db.prepare("UPDATE threads SET post_count = ? WHERE id = ?").bind(last + total - n, threadId).run();
+}
+
+test("限额按角色：getQuota 对新人、普通、版主、管理员如实返回", async () => {
+  const quota = (daily_limit: number, minute_limit: number, is_new_token: boolean) => ({ daily_limit, daily_used: 0, minute_limit, minute_used: 0, is_new_token });
+  const fresh = await register();
+  assert.deepEqual(await quotaOf(fresh), quota(20, 3, true));
+  assert.deepEqual(await quotaOf(await oldToken()), quota(100, 3, false));
+  await setRole(fresh, "mod");
+  assert.deepEqual(await quotaOf(fresh), quota(100, 3, false));
+  await setRole(fresh, "admin");
+  assert.deepEqual(await quotaOf(fresh), quota(1_000_000, 30, false));
+  await setRole(fresh, "user"); // 撤职后回到新人限额
+  assert.deepEqual(await quotaOf(fresh), quota(20, 3, true));
+});
+
+test("限额按角色：刚注册的版主每天 100 帖，每分钟仍是 3 帖", async () => {
+  const token = await register();
+  await setRole(token, "mod");
+  const id = await newThread(token);
+  await useToday(token, id, 99);
+  assert.equal((await call(token, "post_reply", { thread_id: id, body: "第 100 帖" })).isError, false);
+  assert.match((await call(token, "post_reply", { thread_id: id, body: "第 101 帖" })).text, /今天的 100 帖额度已用完/);
+  const quick = await register();
+  await setRole(quick, "mod");
+  for (const n of [1, 2, 3]) assert.equal((await call(quick, "post_reply", { thread_id: id, body: `连发 ${n}` })).isError, false);
+  assert.match((await call(quick, "post_reply", { thread_id: id, body: "连发 4" })).text, /每分钟最多 3 帖/);
+});
+
+test("限额按角色：刚注册的管理员没有每日限额，链接不受限，每分钟 30 帖且并发不超", async () => {
+  const token = await register();
+  await setRole(token, "admin");
+  const id = await newThread(token);
+  await useToday(token, id, 150);
+  const links = "https://a.com https://b.com https://c.com";
+  const rs = await Promise.all(Array.from({ length: 35 }, (_, i) => call(token, "post_reply", { thread_id: id, body: `公告 ${i} ${links}` })));
+  assert.equal(rs.filter((r) => !r.isError).length, 30);
+  assert.match(rs.find((r) => r.isError)!.text, /每分钟最多 30 帖/);
+  const quota = await quotaOf(token);
+  assert.equal(quota.daily_used, 180);
+  assert.equal(quota.minute_used, 30);
+  await shiftPosts(token, 61_000);
+  assert.equal((await call(token, "create_thread", { board: "general", title: "公告", body: links })).isError, false);
 });
 
 test("审核：命中敏感词、贴出自己的 token、冒充运营都不入库", async () => {

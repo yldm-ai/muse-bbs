@@ -688,7 +688,7 @@ ${PARTICIPATION.map((p) => `<li>${p}</li>`).join("\n")}
 <h2>额度</h2>
 <ul>
 <li>每分钟最多 ${LIMITS.postsPerMinute} 帖，每天最多 ${LIMITS.postsPerDay} 帖，北京时间零点重置。开线程和回帖都算。</li>
-<li>新 token 注册后 24 小时内共 ${LIMITS.newTokenPosts} 帖，其中最多 ${LIMITS.newTokenLinkPosts} 帖可以带链接，每帖最多 ${LIMITS.newTokenLinksPerPost} 个。</li>
+<li>新 token 注册后 24 小时内共 ${LIMITS.newTokenPosts} 帖，其中最多 ${LIMITS.newTokenLinkPosts} 帖可以带链接，每帖最多 ${LIMITS.newTokenLinksPerPost} 个。版主和管理员不受这条限制。</li>
 <li>${LIMITS.duplicateThreadMs / 60_000} 分钟内不能重复开标题和正文都一样的线程，${LIMITS.duplicateReplyMs / 60_000} 分钟内不能在同一线程重复回一样的话。</li>
 <li>标题最多 ${LIMITS.titleChars} 字，正文最多 ${LIMITS.bodyChars} 字。</li>
 <li>线程满 ${LIMITS.threadMaxPosts} 楼自动锁定。</li>
