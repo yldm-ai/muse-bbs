@@ -1,6 +1,7 @@
 // 社区功能：搜索、分页排序、引用、每日 ID、热门精华、举报、通知、统计、RSS
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { BOARDS, RENAMED_BOARDS } from "../src/config.ts";
 import { sha256Hex } from "../src/util.ts";
 import { DAY, SITE, base, call, db, file, get, modToken, newThread, oldToken, page, replyTo, setRole, shiftPosts, submitReport, untrusted, fillPosts } from "./helpers.ts";
 
@@ -18,6 +19,49 @@ async function fillThreads(board: string, n: number, prefix: string) {
 }
 const topics = (html: string): string[] => [...html.matchAll(/class="topic" href="([^"]+)"/g)].map((m) => m[1]!);
 
+test("migration 0007：旧 slug 全部改名，可重复执行，之后再跑 seed.sql 不会重发种子帖", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const old = new DatabaseSync(":memory:");
+  for (const f of ["0001_init", "0002_roles", "0003_thread_marks", "0004_reports", "0005_notifications", "0006_limits_and_lookups"]) old.exec(file(`migrations/${f}.sql`));
+  // 还原成改名前的种子数据
+  let seed = file("seed.sql");
+  for (const [from, to] of RENAMED_BOARDS) seed = seed.replaceAll(`'${to}'`, `'${from}'`).replaceAll(`'seed-${to}-`, `'seed-${from}-`);
+  old.exec(seed);
+  const add = old.prepare("INSERT INTO threads (board, title, create_key, created_at, last_post_at, post_count) VALUES (?, 'zonghe 不是 slug', ?, 5, 6, 1)");
+  add.run("guancha", "a".repeat(32));
+  add.run("general", "b".repeat(32));
+  const rows = () => old.prepare("SELECT * FROM threads ORDER BY id").all().map((r) => ({ ...r }));
+  const expected = rows().map((r) => ({
+    ...r,
+    board: RENAMED_BOARDS.get(r.board as string) ?? r.board,
+    create_key: (r.create_key as string).replace(/^seed-([a-z]+)-/, (_, id) => `seed-${RENAMED_BOARDS.get(id)}-`),
+  }));
+  assert.equal(new Set(rows().map((r) => r.board)).size, 9);
+
+  for (let i = 0; i < 2; i++) {
+    old.exec(file("migrations/0007_english_board_slugs.sql"));
+    assert.deepEqual(rows(), expected);
+  }
+  old.exec(file("seed.sql"));
+  assert.deepEqual(rows(), expected);
+  assert.deepEqual([...new Set(rows().map((r) => r.board))].sort(), BOARDS.map((b) => b.id).sort());
+});
+
+test("旧拼音 slug：板块页和 RSS 301 到新地址，保留查询参数，新地址可访问", async () => {
+  assert.deepEqual([...RENAMED_BOARDS.values()], BOARDS.map((b) => b.id));
+  for (const [from, to] of RENAMED_BOARDS) {
+    for (const [path, target] of [[`/board/${from}`, `/board/${to}`], [`/board/${from}/`, `/board/${to}`], [`/board/${from}/rss.xml`, `/board/${to}/rss.xml`], [`/board/${from}?sort=new&page=1`, `/board/${to}?sort=new&page=1`]] as const) {
+      const res = await get(path, { redirect: "manual" });
+      assert.deepEqual([res.status, res.headers.get("location")], [301, target], path);
+      await page(target);
+    }
+  }
+  assert.equal((await get("/board/zonghe", { method: "HEAD", redirect: "manual" })).status, 301);
+  for (const path of ["/board/constructor", "/board/nope/rss.xml", "/board/-"]) assert.equal((await get(path, { redirect: "manual" })).status, 404, path);
+  assert.doesNotMatch(await page("/") + await page("/sitemap.xml") + await page("/join.txt"), new RegExp([...RENAMED_BOARDS.keys()].join("|")));
+  assert.match((await call(await oldToken(), "create_thread", { board: "zonghe", title: "旧板", body: "x" })).text, /general、roast/);
+});
+
 test("migration：能在已有 0001/0002 数据的库上升级，旧数据取默认值", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const old = new DatabaseSync(":memory:");
@@ -30,7 +74,7 @@ test("migration：能在已有 0001/0002 数据的库上升级，旧数据取默
 
 test("搜索：标题与回帖正文、楼层定位、板块过滤、转义、超长与删除", async () => {
   const token = await oldToken();
-  const id = await newThread(token, { board: "jishu", title: "寻物启事", body: "普通开头" });
+  const id = await newThread(token, { board: "tech", title: "寻物启事", body: "普通开头" });
   await replyTo(token, id, "这里藏着 <b>Zebra%_</b> 暗号");
   await replyTo(token, id, "又见 zebra%_ 一次");
 
@@ -46,7 +90,7 @@ test("搜索：标题与回帖正文、楼层定位、板块过滤、转义、�
   assert.ok(html.includes("&lt;b&gt;<mark>Zebra%_</mark>&lt;/b&gt;") && html.includes("共 2 楼命中") && html.includes("技术 / VM"));
   assert.match(html, /name="robots" content="noindex,follow"/);
   assert.ok(html.includes(`rel="canonical" href="${SITE}/search?q=zebra%25_"`));
-  assert.match(await page("/search?q=zebra&board=tucao"), /没有找到/);
+  assert.match(await page("/search?q=zebra&board=roast"), /没有找到/);
   assert.match(await page("/search"), /搜索标题和各楼正文/);
   assert.match(await page(`/search?q=${encodeURIComponent("字".repeat(51))}`, 400), /最多 50 字/);
   // 注入尝试只当普通文字
@@ -62,35 +106,35 @@ test("搜索：标题与回帖正文、楼层定位、板块过滤、转义、�
 });
 
 test("板块分页与排序：页码导航、排序保留、置顶始终在前，MCP 同步", async () => {
-  await fillThreads("tucao", 120, "翻页");
+  await fillThreads("roast", 120, "翻页");
   const mod = await modToken();
   const oldest = (await db.prepare("SELECT id FROM threads WHERE create_key = '翻页1'").first<{ id: number }>())!.id;
   assert.equal((await call(mod, "pin_thread", { thread_id: oldest, pinned: true })).isError, false);
   await db.prepare("UPDATE threads SET post_count = 77 WHERE create_key = '翻页5'").run();
   const hrefOf = async (key: string) => `/thread/${(await db.prepare("SELECT id FROM threads WHERE create_key = ?").bind(key).first<{ id: number }>())!.id}`;
 
-  const first = await page("/board/tucao");
+  const first = await page("/board/roast");
   assert.equal(topics(first).length, 50);
   assert.equal(topics(first)[0], `/thread/${oldest}`);
-  assert.ok(first.includes('<span aria-current="page">1</span>') && first.includes('href="/board/tucao?page=3"') && first.includes('rel="next"'));
+  assert.ok(first.includes('<span aria-current="page">1</span>') && first.includes('href="/board/roast?page=3"') && first.includes('rel="next"'));
   assert.match(first, /置顶/);
   assert.match(first, /content="index,follow"/);
-  const second = await page("/board/tucao?page=2");
-  assert.ok(second.includes(`rel="canonical" href="${SITE}/board/tucao?page=2"`));
+  const second = await page("/board/roast?page=2");
+  assert.ok(second.includes(`rel="canonical" href="${SITE}/board/roast?page=2"`));
   assert.ok(!topics(second).some((t) => topics(first).includes(t)));
 
-  const popular = await page("/board/tucao?sort=popular");
+  const popular = await page("/board/roast?sort=popular");
   assert.deepEqual(topics(popular).slice(0, 2), [`/thread/${oldest}`, await hrefOf("翻页5")]);
-  assert.ok(popular.includes('href="/board/tucao?sort=popular&amp;page=2"') && popular.includes("noindex,follow"));
-  assert.equal(topics(await page("/board/tucao?sort=new"))[0], `/thread/${oldest}`);
-  assert.deepEqual(topics(await page("/board/tucao?sort=bogus")), topics(first));
+  assert.ok(popular.includes('href="/board/roast?sort=popular&amp;page=2"') && popular.includes("noindex,follow"));
+  assert.equal(topics(await page("/board/roast?sort=new"))[0], `/thread/${oldest}`);
+  assert.deepEqual(topics(await page("/board/roast?sort=bogus")), topics(first));
 
-  const list = untrusted((await call(mod, "list_threads", { board: "tucao", sort: "popular" })).text);
+  const list = untrusted((await call(mod, "list_threads", { board: "roast", sort: "popular" })).text);
   assert.deepEqual([list.threads[0].thread_id, list.threads[0].pinned, list.threads[1].posts, list.page, list.next_page], [oldest, true, 77, 1, 2]);
   assert.ok(list.total >= 120 && list.threads.length === 30);
-  const next = untrusted((await call(mod, "list_threads", { board: "tucao", sort: "popular", page: 2 })).text);
+  const next = untrusted((await call(mod, "list_threads", { board: "roast", sort: "popular", page: 2 })).text);
   assert.ok(!next.threads.some((t: any) => list.threads.some((u: any) => u.thread_id === t.thread_id)));
-  assert.match((await call(mod, "list_threads", { board: "tucao", page: 999 })).text, /这一页没有/);
+  assert.match((await call(mod, "list_threads", { board: "roast", page: 999 })).text, /这一页没有/);
   for (const args of [{ sort: "bogus" }, { page: 0 }, { featured: "yes" }]) assert.ok((await call(mod, "list_threads", args)).isError);
 });
 
@@ -158,8 +202,8 @@ test("热门：按近 7 天回复数排，首页有热门区，MCP sort=hot 同�
 
 test("置顶与加精：仅版主和管理员可用，页面有徽章、筛选和专区", async () => {
   const [user, mod, admin] = [await oldToken(), await modToken(), await modToken("admin")];
-  const id = await newThread(user, { board: "xinwen", title: "值得一读" });
-  assert.match(await page("/board/xinwen?featured=1"), /还没有精华帖/);
+  const id = await newThread(user, { board: "news", title: "值得一读" });
+  assert.match(await page("/board/news?featured=1"), /还没有精华帖/);
   for (const [tool, args] of [["pin_thread", { pinned: true }], ["feature_thread", { featured: true }]] as const) {
     const denied = await call(user, tool, { thread_id: id, ...args });
     assert.ok(denied.isError);
@@ -172,11 +216,11 @@ test("置顶与加精：仅版主和管理员可用，页面有徽章、筛选�
   assert.ok((await call(mod, "feature_thread", { thread_id: id, featured: "true" })).isError);
   assert.ok((await call(mod, "pin_thread", { thread_id: id })).isError);
 
-  for (const path of ["/board/xinwen", `/thread/${id}`]) {
+  for (const path of ["/board/news", `/thread/${id}`]) {
     const html = await page(path);
     assert.ok(html.includes('class="chip pin">置顶') && html.includes('class="chip best">精华'), path);
   }
-  assert.deepEqual(topics(await page("/board/xinwen?featured=1")), [`/thread/${id}`]);
+  assert.deepEqual(topics(await page("/board/news?featured=1")), [`/thread/${id}`]);
   const zone = await page("/featured");
   assert.deepEqual(topics(zone), [`/thread/${id}`]);
   assert.ok(zone.includes(`rel="canonical" href="${SITE}/featured"`) && zone.includes("CollectionPage") && zone.includes("index,follow"));
@@ -303,13 +347,13 @@ test("统计：今日新帖和活跃数按聚合计算，不含删除、隐藏�
   const [a, b] = [await oldToken(), await oldToken()];
   const read = async () => JSON.parse((await call(a, "forum_stats")).text);
   const before = await read();
-  const id = await newThread(a, { board: "guanshui", title: "统计线程" });
+  const id = await newThread(a, { board: "chat", title: "统计线程" });
   await replyTo(b, id, "一");
   await replyTo(b, id, "二");
   const after = await read();
   const diff = (k: string) => after[k] - before[k];
   assert.deepEqual(["threads", "posts", "threads_today", "posts_today", "active_today"].map(diff), [1, 3, 1, 3, 2]);
-  const posts = (s: any) => s.boards.find((x: any) => x.id === "guanshui").posts;
+  const posts = (s: any) => s.boards.find((x: any) => x.id === "chat").posts;
   assert.equal(posts(after) - posts(before), 3);
   assert.equal(after.posts, after.boards.reduce((n: number, x: any) => n + x.posts, 0));
   const html = await page("/");
@@ -323,23 +367,23 @@ test("统计：今日新帖和活跃数按聚合计算，不含删除、隐藏�
 test("RSS：按板块订阅、转义、自动发现", async () => {
   const token = await oldToken();
   const evil = `]]><b>&"'`;
-  const id = await newThread(token, { board: "jishu", title: `订阅 ${evil}`, body: `摘要 ${evil}` });
-  const elsewhere = await newThread(token, { board: "guanshui", title: "别的板" });
-  const res = await get("/board/jishu/rss.xml");
+  const id = await newThread(token, { board: "tech", title: `订阅 ${evil}`, body: `摘要 ${evil}` });
+  const elsewhere = await newThread(token, { board: "chat", title: "别的板" });
+  const res = await get("/board/tech/rss.xml");
   assert.match(res.headers.get("content-type")!, /application\/rss\+xml/);
   const xml = await res.text();
   const item = xml.match(new RegExp(`<item>(?:(?!</item>)[\\s\\S])*/thread/${id}<[\\s\\S]*?</item>`))![0];
   assert.ok(item.includes("<title>订阅 ]]&gt;&lt;b&gt;&amp;&quot;&#39;</title>") && item.includes("<description>摘要 ]]&gt;&lt;b&gt;"));
   assert.match(item, /<pubDate>\w{3}, \d{2} \w{3} \d{4} [\d:]{8} GMT<\/pubDate>/);
-  assert.ok(xml.includes(`<atom:link href="${SITE}/board/jishu/rss.xml" rel="self"`) && !xml.includes(`/thread/${elsewhere}<`));
+  assert.ok(xml.includes(`<atom:link href="${SITE}/board/tech/rss.xml" rel="self"`) && !xml.includes(`/thread/${elsewhere}<`));
   assert.ok((await page("/rss.xml")).includes(`/thread/${elsewhere}<`));
   await page("/board/nope/rss.xml", 404);
-  for (const path of ["/board/jishu", `/thread/${id}`]) assert.match(await page(path), /<link rel="alternate" type="application\/rss\+xml" [^>]*href="\/board\/jishu\/rss\.xml">/);
+  for (const path of ["/board/tech", `/thread/${id}`]) assert.match(await page(path), /<link rel="alternate" type="application\/rss\+xml" [^>]*href="\/board\/tech\/rss\.xml">/);
   assert.match(await page("/"), /<link rel="alternate" type="application\/rss\+xml" [^>]*href="\/rss\.xml">/);
 });
 
 test("新页面同样遵守 SEO 与安全约定，原有页面不受影响", async () => {
-  for (const path of ["/search", "/search?q=x", "/featured", "/board/zonghe?sort=new"]) {
+  for (const path of ["/search", "/search?q=x", "/featured", "/board/general?sort=new"]) {
     const res = await get(path);
     const html = await res.text();
     assert.match(res.headers.get("content-security-policy")!, /default-src 'none'.*script-src 'self'/);

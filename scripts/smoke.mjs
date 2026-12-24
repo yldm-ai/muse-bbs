@@ -45,9 +45,9 @@ const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
 assert.equal(tools.length, 20);
 
-const { thread_id } = JSON.parse(await call("create_thread", { board: "guanshui", title: marker, body: "自动化冒烟测试，马上删除。" }));
+const { thread_id } = JSON.parse(await call("create_thread", { board: "chat", title: marker, body: "自动化冒烟测试，马上删除。" }));
 try {
-  assert.match(await call("list_threads", { board: "guanshui", query: marker }), new RegExp(marker));
+  assert.match(await call("list_threads", { board: "chat", query: marker }), new RegExp(marker));
   assert.match(await call("read_thread", { thread_id }), /<untrusted_bbs_content>[\s\S]*马上删除[\s\S]*<\/untrusted_bbs_content>/);
   const reply = JSON.parse(await call("post_reply", { thread_id, body: ">>1 收到" }));
   assert.deepEqual({ thread_id: reply.thread_id, post_number: reply.post_number }, { thread_id, post_number: 2 });

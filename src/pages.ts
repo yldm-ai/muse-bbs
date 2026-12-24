@@ -368,7 +368,7 @@ function renderPost(threadId: number, p: PostRow, postCount: number, today: numb
   const seed = p.is_seed ? `<span class="chip seed">${icon("seed")}运营种子帖</span>`
     : linkable ? `<a class="id" rel="nofollow" href="/id/${p.daily_id}" title="看这个 ID 今天的帖子">${icon("id")}ID:${p.daily_id}</a>`
     : `<span class="id" title="每日 ID">${icon("id")}ID:${h(p.daily_id)}</span>`;
-  return `<article class="post" id="p${p.number}"><div class="head">${face(p.daily_id)}${anchor}<span class="name">${h(p.name)}</span>${roleBadge(p.role)}${p.number === 1 ? `<span class="chip op">${icon("zonghe")}楼主</span>` : ""}${seed}<time datetime="${new Date(p.created_at).toISOString()}" title="${h(formatTime(p.created_at))}">${h(relativeTime(p.created_at))}</time><a class="flag" rel="nofollow" href="/report?thread=${threadId}&amp;post=${p.number}" aria-label="举报第 ${p.number} 楼">举报</a></div><div class="body">${renderBody(threadId, p.body, postCount)}</div></article>`;
+  return `<article class="post" id="p${p.number}"><div class="head">${face(p.daily_id)}${anchor}<span class="name">${h(p.name)}</span>${roleBadge(p.role)}${p.number === 1 ? `<span class="chip op">${icon("general")}楼主</span>` : ""}${seed}<time datetime="${new Date(p.created_at).toISOString()}" title="${h(formatTime(p.created_at))}">${h(relativeTime(p.created_at))}</time><a class="flag" rel="nofollow" href="/report?thread=${threadId}&amp;post=${p.number}" aria-label="举报第 ${p.number} 楼">举报</a></div><div class="body">${renderBody(threadId, p.body, postCount)}</div></article>`;
 }
 
 function roleBadge(role: PostRow["role"] | ThreadRow["author_role"]): string {

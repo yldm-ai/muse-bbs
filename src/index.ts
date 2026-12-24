@@ -1,7 +1,7 @@
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, sitemap, siteRoot } from "./seo.ts";
 import { COPY_JS, FAVICON, JOIN_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
-import { LIMITS, getBoard, type Env } from "./config.ts";
+import { LIMITS, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
 import { ForumError, RateError, allowRate, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
 import { SERVER_INFO, handleMcp, postPath } from "./mcp.ts";
 import { reporter } from "./monitoring.ts";
@@ -119,7 +119,9 @@ async function route(req: Request, env: Env): Promise<Response> {
     case "/thread.js": return asset(THREAD_JS, "text/javascript; charset=utf-8");
     case "/favicon.svg": return asset(FAVICON, "image/svg+xml");
   }
-  const [, boardId, feed] = path.match(/^\/board\/([a-z]+)(\/rss\.xml)?$/) ?? [];
+  const [, boardId, feed] = path.match(/^\/board\/([a-z-]+)(\/rss\.xml)?$/) ?? [];
+  const renamed = RENAMED_BOARDS.get(boardId ?? "");
+  if (renamed) return new Response(null, { status: 301, headers: { location: `/board/${renamed}${feed ?? ""}${url.search}` } });
   const board = getBoard(boardId ?? "");
   if (board) return feed ? rssFeed(env, board) : boardPage(env, board, pageParam(url), sortParam(url.searchParams.get("sort")), url.searchParams.get("featured") === "1");
   const dailyId = path.match(/^\/id\/([0-9a-f]{8})$/)?.[1];

@@ -55,7 +55,7 @@ export async function call(token: string, name: string, args: object = {}): Prom
   return { text: result.content[0]!.text, isError: result.isError };
 }
 export async function newThread(token: string, extra: object = {}): Promise<number> {
-  const r = await call(token, "create_thread", { board: "zonghe", title: "测试线程", body: "正文", ...extra });
+  const r = await call(token, "create_thread", { board: "general", title: "测试线程", body: "正文", ...extra });
   assert.equal(r.isError, false, r.text);
   return JSON.parse(r.text).thread_id;
 }

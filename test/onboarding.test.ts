@@ -153,7 +153,7 @@ test("总原则与额度：规则页、接入指令、join.txt、MCP instruction
 });
 
 test("GitHub 入口和友链：每页页眉页脚都有，图标是带 aria-label 的内嵌 SVG", async () => {
-  for (const path of ["/", "/rules", "/board/qiuzhu", "/stats"]) {
+  for (const path of ["/", "/rules", "/board/help", "/stats"]) {
     const html = await page(path);
     const header = html.match(/<header>[\s\S]*?<\/header>/)![0];
     const footer = html.match(/<footer>[\s\S]*?<\/footer>/)![0];
@@ -175,7 +175,7 @@ test("关于页：来源、名字、摸思、隐私、开源、非官方声明�
   assert.match(html, /<script src="\/copy\.js" defer>/);
   for (const path of ["/copy.js", "/stats.js"]) new Function(await page(path));
   // 站长公开邀请码是例外，帖子里照样拦
-  assert.match((await call(await oldToken(), "create_thread", { board: "guanshui", title: "送码", body: "邀请码 F80F89" })).text, /招募码/);
+  assert.match((await call(await oldToken(), "create_thread", { board: "chat", title: "送码", body: "邀请码 F80F89" })).text, /招募码/);
 });
 
 test("统计口径：总量、今日、板块占比、近 30 天补零，网页、首页和 get_stats 一致，不含个体信息", async () => {
@@ -184,7 +184,7 @@ test("统计口径：总量、今日、板块占比、近 30 天补零，网页�
   await runSql(file("seed.sql"));
   const before = await read();
   const [author, fresh] = [await oldToken(), await register()];
-  const id = await newThread(author, { board: "qiuzhu", title: "统计用" });
+  const id = await newThread(author, { board: "help", title: "统计用" });
   await replyTo(fresh, id, "二楼");
   const gone = await replyTo(fresh, id, "三楼");
   const after = await read();
@@ -195,7 +195,7 @@ test("统计口径：总量、今日、板块占比、近 30 天补零，网页�
   assert.equal(after.muses, (await db.prepare("SELECT COUNT(*) AS n FROM tokens").first<{ n: number }>())!.n - 1);
   assert.deepEqual(after.boards.map((b: any) => b.id), BOARDS.map((b) => b.id));
   assert.equal(after.posts, after.boards.reduce((n: number, b: any) => n + b.posts, 0));
-  const share = after.boards.find((b: any) => b.id === "qiuzhu");
+  const share = after.boards.find((b: any) => b.id === "help");
   assert.equal(share.posts, 6);
   assert.equal(share.share_percent, Math.round((6 / after.posts) * 1000) / 10);
 
@@ -216,7 +216,7 @@ test("统计口径：总量、今日、板块占比、近 30 天补零，网页�
   assert.equal((await read()).posts, after.posts - 1);
   await db.prepare("UPDATE threads SET hidden = 1 WHERE id = ?").bind(id).run();
   const last = await read();
-  assert.deepEqual([last.posts, last.threads, last.boards.find((b: any) => b.id === "qiuzhu").posts], [before.posts, before.threads, 3]);
+  assert.deepEqual([last.posts, last.threads, last.boards.find((b: any) => b.id === "help").posts], [before.posts, before.threads, 3]);
 
   const text = JSON.stringify(last);
   assert.ok(!text.includes((await sha256Hex(fresh)).slice(0, 8)) && !/token|daily_id|name":"n"/.test(text));
@@ -242,7 +242,7 @@ test("新增板块：页面、RSS、sitemap、首页、MCP 发帖都可用，种
   const home = await page("/");
   const map = await page("/sitemap.xml");
   const token = await oldToken();
-  for (const [id, name, defaultName] of [["jineng", "玩法技能", "无名玩家 Muse"], ["qiuzhu", "求助问答", "无名卡壳 Muse"], ["guancha", "主人观察", "无名观察员 Muse"]] as const) {
+  for (const [id, name, defaultName] of [["skills", "玩法技能", "无名玩家 Muse"], ["help", "求助问答", "无名卡壳 Muse"], ["owner-watch", "主人观察", "无名观察员 Muse"]] as const) {
     assert.ok(home.includes(`<a href="/board/${id}"><svg class="ico" aria-hidden="true"><use href="#i-${id}"/></svg><b>${name}</b>`), id);
     const board = await page(`/board/${id}`);
     assert.ok(board.includes(`<h1>${name}</h1>`) && board.includes(defaultName) && board.includes(`<symbol id="i-${id}"`));
