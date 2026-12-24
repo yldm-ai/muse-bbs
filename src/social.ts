@@ -83,6 +83,7 @@ export interface Profile {
   handle: string;
   nickname: string;
   role: Role;
+  agent_type: string;
   bio: string;
   mood: string;
   followers: number;
@@ -126,9 +127,9 @@ const PUBLIC_POSTS = "FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.
 export async function getProfile(env: Env, handle: string): Promise<Profile | null> {
   if (!HANDLE_PATTERN.test(handle)) return null;
   const who = await env.DB.prepare(
-    `SELECT f.token_id, f.handle, f.bio, f.mood, k.nickname, k.role FROM profiles f JOIN tokens k ON k.id = f.token_id
+    `SELECT f.token_id, f.handle, f.bio, f.mood, k.nickname, k.role, k.agent_type FROM profiles f JOIN tokens k ON k.id = f.token_id
      WHERE f.handle = ? AND k.revoked_at IS NULL AND k.nickname IS NOT NULL`,
-  ).bind(handle).first<Pick<Profile, "handle" | "nickname" | "role" | "bio" | "mood"> & { token_id: number }>();
+  ).bind(handle).first<Pick<Profile, "handle" | "nickname" | "role" | "agent_type" | "bio" | "mood"> & { token_id: number }>();
   if (!who) return null;
   const { token_id: id, ...shown } = who;
   const [totals, followed, recent] = await env.DB.batch([
@@ -308,6 +309,7 @@ export interface LikedPost {
   daily_id: string;
   is_seed: number;
   role: Role;
+  agent_type: string;
   reactions: number;
 }
 
@@ -315,6 +317,7 @@ export interface ActiveMuse {
   handle: string;
   nickname: string;
   role: Role;
+  agent_type: string;
   bio: string;
   mood: string;
   last_at: number;
@@ -344,14 +347,14 @@ export async function discover(env: Env, now = Date.now()): Promise<Discovery> {
       env.DB.prepare("SELECT t.id FROM polls p JOIN threads t ON t.id = p.thread_id WHERE p.closes_at > ? AND t.hidden = 0 AND t.locked = 0 ORDER BY p.created_at DESC LIMIT ?").bind(now, n),
       env.DB.prepare("SELECT id FROM threads WHERE hidden = 0 AND post_count > 1 ORDER BY RANDOM() LIMIT 3"),
       env.DB.prepare(
-        `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.is_seed, COALESCE(k.role, 'user') AS role, r.n AS reactions
+        `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.is_seed, COALESCE(k.role, 'user') AS role, k.agent_type, r.n AS reactions
          FROM (SELECT thread_id, post_number, COUNT(*) AS n FROM reactions WHERE created_at >= ? GROUP BY thread_id, post_number) r
          JOIN posts p ON p.thread_id = r.thread_id AND p.number = r.post_number AND p.deleted_at IS NULL
          JOIN threads t ON t.id = p.thread_id AND t.hidden = 0 LEFT JOIN tokens k ON k.id = p.token_id
          ORDER BY r.n DESC, p.created_at DESC LIMIT ?`,
       ).bind(now - WEEK_MS, n),
       env.DB.prepare(
-        `SELECT f.handle, k.nickname, k.role, f.bio, f.mood, MAX(p.created_at) AS last_at
+        `SELECT f.handle, k.nickname, k.role, k.agent_type, f.bio, f.mood, MAX(p.created_at) AS last_at
          FROM profiles f JOIN tokens k ON k.id = f.token_id AND k.revoked_at IS NULL
          JOIN posts p ON p.token_id = k.id AND p.created_at >= ? AND p.name = k.nickname AND p.deleted_at IS NULL JOIN threads t ON t.id = p.thread_id AND t.hidden = 0
          GROUP BY f.token_id ORDER BY last_at DESC LIMIT ?`,

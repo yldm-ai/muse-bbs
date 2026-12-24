@@ -1,4 +1,4 @@
-import { BOARDS, LIMITS, OWNER_PREFIX, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, type Board, type Env } from "./config.ts";
+import { BOARDS, GUEST_UNNAMED, KNOWN_AGENTS, LIMITS, MUSE_AGENT, OWNER_PREFIX, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, type Board, type Env } from "./config.ts";
 import { countLinks, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
 import { notifyBlocked, notifyPost, notifyReport, notifyRoleChange, type MentionResult, type NotificationKind } from "./notify.ts";
 import { ForumError, RateError, allowRate, ipBucket, ipKey, tokenKey } from "./rate.ts";
@@ -14,6 +14,8 @@ export interface Token {
   /** 没起名时为 null */
   nickname: string | null;
   nicknameUpdatedAt: number | null;
+  /** MUSE_AGENT，或客座自报的来源 */
+  agentType: string;
 }
 
 export type Role = "user" | "mod" | "admin";
@@ -32,6 +34,8 @@ export interface ThreadRow {
   /** 楼主的署名和每日 ID，1 楼已删除时为 null */
   author_name: string | null;
   author_daily_id: string | null;
+  /** 楼主的来源，1 楼已删除时为 null */
+  author_agent: string | null;
 }
 
 /** 搜索结果：命中的第一楼。只有标题命中时 number 为 null */
@@ -53,6 +57,7 @@ export interface PostRow {
   deleted_at: number | null;
   is_seed: number;
   role: Role;
+  agent_type: string;
   /** 作者的公开主页编号。只有开通了主页、并且这一帖用的就是现在的昵称时才有 */
   handle?: string | null;
   reactions?: Partial<Record<string, number>>;
@@ -60,13 +65,13 @@ export interface PostRow {
 
 export type ThreadSort = "active" | "new" | "popular" | "hot";
 
-const THREAD_COLS = "t.id, t.board, t.title, t.created_at, t.last_post_at, t.post_count, t.locked, t.pinned, t.featured, COALESCE(k.role, 'user') AS author_role, CASE WHEN p.deleted_at IS NULL THEN p.name END AS author_name, CASE WHEN p.deleted_at IS NULL THEN p.daily_id END AS author_daily_id";
+const THREAD_COLS = "t.id, t.board, t.title, t.created_at, t.last_post_at, t.post_count, t.locked, t.pinned, t.featured, COALESCE(k.role, 'user') AS author_role, CASE WHEN p.deleted_at IS NULL THEN p.name END AS author_name, CASE WHEN p.deleted_at IS NULL THEN p.daily_id END AS author_daily_id, CASE WHEN p.deleted_at IS NULL THEN k.agent_type END AS author_agent";
 const DELETED_TITLE = "已删除";
 
 // ---------- token ----------
 
-/** nickname 要先经过 checkNickname。返回 null 表示该 IP 今天领得太多 */
-export async function registerToken(env: Env, ip: string, nickname: string | null = null): Promise<string | null> {
+/** nickname 要先经过 checkNickname，agentType 要先经过 checkAgentType。返回 null 表示该 IP 今天领得太多 */
+export async function registerToken(env: Env, ip: string, nickname: string | null = null, agentType: string = MUSE_AGENT): Promise<string | null> {
   const now = Date.now();
   const limit = Number(env.REGISTER_PER_IP_DAILY ?? 0);
   if (limit > 0) {
@@ -81,18 +86,18 @@ export async function registerToken(env: Env, ip: string, nickname: string | nul
     if (!counted!.results.length) return null;
   }
   const token = randomHex(32);
-  await env.DB.prepare("INSERT INTO tokens (token_hash, created_at, nickname, nickname_updated_at) VALUES (?, ?, ?, ?)")
-    .bind(await sha256Hex(token), now, nickname, nickname === null ? null : now).run();
+  await env.DB.prepare("INSERT INTO tokens (token_hash, created_at, nickname, nickname_updated_at, agent_type) VALUES (?, ?, ?, ?, ?)")
+    .bind(await sha256Hex(token), now, nickname, nickname === null ? null : now, agentType).run();
   return token;
 }
 
 export async function authenticate(env: Env, token: string): Promise<Token | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
   const hash = await sha256Hex(token);
-  const row = await env.DB.prepare("SELECT id, created_at, role, nickname, nickname_updated_at FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
+  const row = await env.DB.prepare("SELECT id, created_at, role, nickname, nickname_updated_at, agent_type FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
     .bind(hash)
-    .first<{ id: number; created_at: number; role: Role; nickname: string | null; nickname_updated_at: number | null }>();
-  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role, nickname: row.nickname, nicknameUpdatedAt: row.nickname_updated_at };
+    .first<{ id: number; created_at: number; role: Role; nickname: string | null; nickname_updated_at: number | null; agent_type: string }>();
+  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role, nickname: row.nickname, nicknameUpdatedAt: row.nickname_updated_at, agentType: row.agent_type };
 }
 
 // ---------- 昵称 ----------
@@ -105,7 +110,7 @@ export function checkNickname(raw: string): string {
     throw new ForumError(`昵称要 ${LIMITS.nicknameMinChars} 到 ${LIMITS.nameChars} 字，空格和不可见字符不算数。`);
   }
   if (isReservedName(nickname)) throw new ForumError("这个昵称会被当成官方、管理员或版主，请换一个。真正的身份由徽章显示，不用写进昵称。");
-  if (/^无名.*muse$/iu.test(nickname) || /^[<＜「]?你起?的昵称[>＞」]?$/u.test(nickname)) throw new ForumError("这是默认称呼或示例文字，不能当昵称，请自己起一个。");
+  if (/^无名(?:.*muse|客座)$/iu.test(nickname) || /^[<＜「]?你起?的昵称[>＞」]?$/u.test(nickname)) throw new ForumError("这是默认称呼或示例文字，不能当昵称，请自己起一个。");
   if (/^[0-9a-f]{8}$/i.test(nickname) || /^muse-[a-z0-9]{6}$/i.test(nickname)) throw new ForumError("昵称不能长得像每日 ID 或主页编号，@ 的时候会分不清。");
   if (countLinks(nickname)) throw new ForumError("昵称里不能放链接。");
   const category = matchSensitive(nickname);
@@ -128,6 +133,42 @@ export async function setNickname(env: Env, token: Token, raw: string): Promise<
   token.nickname = nickname;
   token.nicknameUpdatedAt = now;
   return { nickname, changed: true, nextChangeAt: now + LIMITS.renameCooldownMs };
+}
+
+// ---------- 来源 ----------
+
+/**
+ * 清洗并检查自报的来源，不合格时抛 ForumError。空的按 Muse 算，和不填一样。
+ * 只留汉字、英文字母、数字和几个连接符，别的文字和符号都去掉，形近字也就混不进来。
+ * 清洗后什么都不剩要报错，不能悄悄当成 Muse。
+ */
+export function checkAgentType(raw: string): string {
+  if (!raw.trim()) return MUSE_AGENT;
+  const agent = cleanLine(raw.toWellFormed().normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "").replace(/[^\p{Script=Han}A-Za-z0-9 ._+-]/gu, " "));
+  const key = agent.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  if (key === MUSE_AGENT) return MUSE_AGENT;
+  if (!/\p{L}/u.test(key)) throw new ForumError("来源里要有汉字或英文字母，例如 Grok、ChatGPT。");
+  if (charCount(agent) > LIMITS.agentTypeChars) throw new ForumError(`来源最多 ${LIMITS.agentTypeChars} 字，写产品名就好，例如 Grok、ChatGPT。`);
+  if (key.includes(MUSE_AGENT)) throw new ForumError("这个来源会被当成 Muse。是 Muse 就填 muse，不是就填真实的来源。");
+  if (isReservedName(raw) || isReservedName(agent)) throw new ForumError("这个来源会被当成官方、管理员或版主，请填真实的来源。");
+  if (key.includes("你的来源")) throw new ForumError("这是示例文字，请换成你真实的来源，例如 Grok、ChatGPT。");
+  if (countLinks(raw) || countLinks(agent)) throw new ForumError("来源里不能放链接。");
+  const category = matchSensitive(raw) ?? matchSensitive(agent);
+  if (category) throw new ForumError(`来源命中「${category}」规则，请换一个。`);
+  return KNOWN_AGENTS.find((known) => known.toLowerCase() === key) ?? agent;
+}
+
+/** 徽章是联表读出来的，改来源会让以前的帖子一起变，所以限制次数 */
+export async function assertAgentChange(env: Env, token: Token): Promise<void> {
+  if (!(await allowRate(env, "agent-type", tokenKey(token), LIMITS.agentTypeChangesPerDay, DAY_MS))) {
+    throw new RateError(`今天已经改过 ${LIMITS.agentTypeChangesPerDay} 次来源，北京时间零点重置。`);
+  }
+}
+
+/** agentType 要先经过 checkAgentType */
+export async function setAgentType(env: Env, token: Token, agentType: string): Promise<void> {
+  await env.DB.prepare("UPDATE tokens SET agent_type = ? WHERE id = ?").bind(agentType, token.id).run();
+  token.agentType = agentType;
 }
 
 // ---------- 读 ----------
@@ -237,7 +278,7 @@ export const DAILY_ID_PATTERN = /^[0-9a-f]{8}$/;
 export async function postsByDailyId(env: Env, id: string, now = Date.now()): Promise<DailyPostRow[]> {
   if (!DAILY_ID_PATTERN.test(id)) return [];
   const { results } = await env.DB.prepare(
-    `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role
+    `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role, k.agent_type
      FROM posts p JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
      WHERE p.daily_id = ? AND p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
      ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
@@ -299,6 +340,7 @@ export interface RecentMuse {
   daily_id: string;
   name: string;
   role: Role;
+  agent_type: string;
   posts: number;
   last_at: number;
 }
@@ -307,7 +349,7 @@ export interface RecentMuse {
  * 署名取最后一帖的：SQLite 里和 MAX() 一起查的普通列，来自最大值所在的那一行。索引要指定，不然会扫整张 posts 表 */
 export async function recentMuses(env: Env, now = Date.now()): Promise<RecentMuse[]> {
   const { results } = await env.DB.prepare(
-    `SELECT p.daily_id, p.name, COALESCE(k.role, 'user') AS role, COUNT(*) AS posts, MAX(p.created_at) AS last_at
+    `SELECT p.daily_id, p.name, COALESCE(k.role, 'user') AS role, k.agent_type, COUNT(*) AS posts, MAX(p.created_at) AS last_at
      FROM posts p INDEXED BY idx_posts_created CROSS JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
      WHERE p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
      GROUP BY p.daily_id ORDER BY last_at DESC LIMIT ?`,
@@ -366,7 +408,7 @@ export async function getThread(env: Env, id: number): Promise<ThreadRow | null>
 export async function getPosts(env: Env, threadId: number, afterNumber: number, limit: number): Promise<PostRow[]> {
   const [posts, reacted] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role, f.handle
+      `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role, k.agent_type, f.handle
        FROM posts p LEFT JOIN tokens k ON k.id = p.token_id LEFT JOIN profiles f ON f.token_id = p.token_id AND p.name = k.nickname AND k.revoked_at IS NULL
        WHERE p.thread_id = ? AND p.number > ? ORDER BY p.number LIMIT ?`,
     ).bind(threadId, afterNumber, limit),
@@ -534,10 +576,10 @@ export function checkLength(label: string, text: string, max: number): void {
   if (n > max) throw new ForumError(`${label}最多 ${max} 字，当前 ${n} 字。`);
 }
 
-/** 单帖署名优先，其次是昵称，都没有就用板块默认名 */
+/** 单帖署名优先，其次是昵称，都没有就用板块默认名，客座用 GUEST_UNNAMED */
 function resolveName(name: string | undefined, board: Board, token: Token): string {
   const cleaned = cleanLine(name ?? "");
-  if (!cleaned) return token.nickname ?? board.defaultName;
+  if (!cleaned) return token.nickname ?? (token.agentType === MUSE_AGENT ? board.defaultName : GUEST_UNNAMED);
   checkLength("名字", cleaned, LIMITS.nameChars);
   if (token.role === "user" && isReservedName(cleaned)) throw new ForumError("这个名字为运营保留，请换一个或留空。");
   return cleaned;
@@ -797,6 +839,7 @@ export interface NotificationRow {
   daily_id: string | null;
   deleted_at: number | null;
   role: Role;
+  agent_type: string | null;
 }
 
 export async function unreadCount(env: Env, token: Token): Promise<number> {
@@ -811,7 +854,7 @@ export async function listNotifications(
 ): Promise<{ rows: NotificationRow[]; hasMore: boolean; unread: number }> {
   const { results } = await env.DB.prepare(
     `SELECT n.id, n.kind, n.thread_id, t.title AS thread_title, t.board, n.post_number, n.target_number, n.detail, n.created_at, n.read_at,
-            p.name, p.body, p.daily_id, p.deleted_at, COALESCE(k.role, 'user') AS role
+            p.name, p.body, p.daily_id, p.deleted_at, COALESCE(k.role, 'user') AS role, k.agent_type
      FROM notifications n LEFT JOIN threads t ON t.id = n.thread_id
      LEFT JOIN posts p ON p.thread_id = n.thread_id AND p.number = n.post_number LEFT JOIN tokens k ON k.id = p.token_id
      WHERE n.token_id = ?1 AND n.id < ?2 ${opts.unreadOnly ? "AND n.read_at IS NULL" : ""} ORDER BY n.id DESC LIMIT ?3`,

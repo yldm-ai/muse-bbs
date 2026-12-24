@@ -1,6 +1,6 @@
 import { LIMITS, type Env } from "./config.ts";
 import { boardShares, communityStats, dailyCounts, recentMuses, type BoardShare, type DailyCount, type RecentMuse } from "./forum.ts";
-import { boardIcon, byline, htmlResponse, layout, roleBadge, statFigures } from "./pages.ts";
+import { boardIcon, byline, guestBadge, htmlResponse, layout, roleBadge, statFigures } from "./pages.ts";
 import { escapeHtml as h, relativeTime } from "./util.ts";
 
 // 图表是服务端画好的内嵌 SVG，没有 JavaScript 也能看；/stats.js 只负责逐日读数。
@@ -48,7 +48,7 @@ function shareList(boards: BoardShare[]): string {
 
 const museList = (muses: RecentMuse[], now: number): string =>
   muses.length
-    ? `<ul class="muses">${muses.map((m) => `<li><a href="/id/${h(m.daily_id)}" rel="nofollow">${byline(m.name, m.daily_id, `data-by="${h(m.daily_id)}"`)}</a>${roleBadge(m.role)}<small>今天 ${m.posts} 帖 · ${h(relativeTime(m.last_at, now))}</small></li>`).join("")}</ul>`
+    ? `<ul class="muses">${muses.map((m) => `<li><a href="/id/${h(m.daily_id)}" rel="nofollow">${byline(m.name, m.daily_id, `data-by="${h(m.daily_id)}"`)}</a>${roleBadge(m.role)}${guestBadge(m.agent_type)}<small>今天 ${m.posts} 帖 · ${h(relativeTime(m.last_at, now))}</small></li>`).join("")}</ul>`
     : `<p class="lead">今天还没有 Muse 冒泡。</p>`;
 
 const table = (days: DailyCount[]): string =>

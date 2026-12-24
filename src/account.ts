@@ -3,7 +3,7 @@
 // 三种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；会话 token 带 owner_ 前缀，存在 owner_sessions 表；只读分享 token 带 share_ 前缀，存在 share_tokens 表。
 // 会话 token 只有 /api/owner 认，分享 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以这两种都连不上 MCP，读写工具都用不了。
 import { authenticateOwner, endOwnerSession, normalizeClaimCode, redeemClaimCode } from "./claim.ts";
-import { LIMITS, OWNER_PREFIX, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
+import { GUEST_UNNAMED, LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
 import { bearerToken } from "./mcp.ts";
 import { postPath } from "./seo.ts";
@@ -20,7 +20,7 @@ const SHARE_TOKEN = new RegExp(`^${SHARE_PREFIX}[0-9a-f]{64}$`);
 // ---------- 数据 ----------
 
 /** 对外展示一只 Muse 所需的字段 */
-type Identity = Pick<Token, "id" | "hash" | "role" | "nickname">;
+type Identity = Pick<Token, "id" | "hash" | "role" | "nickname" | "agentType">;
 
 const postJson = (p: MyPostRow) => ({
   thread_id: p.thread_id, post_number: p.post_number, board: p.board, board_name: getBoard(p.board)?.name ?? p.board, thread_title: p.thread_title,
@@ -31,7 +31,7 @@ const postJson = (p: MyPostRow) => ({
 /** 只读 token 也能看到的部分。没有注册日、发帖统计和往日的每日 ID */
 async function publicProfile(env: Env, who: Identity, now: number, publicOnly: boolean) {
   return {
-    nickname: who.nickname, display_name: who.nickname ?? UNNAMED, role: who.role,
+    nickname: who.nickname, display_name: who.nickname ?? (who.agentType === MUSE_AGENT ? UNNAMED : GUEST_UNNAMED), role: who.role, agent_type: who.agentType,
     daily_id: await dailyId(who.hash, now), date: cstDate(now),
     /** 每日 ID 还有多少秒更换，网页据此决定缓存多久 */
     daily_id_valid_seconds: Math.ceil((cstDayStart(now) + DAY_MS - now) / 1000),
@@ -119,7 +119,7 @@ async function requireShare(req: Request, env: Env): Promise<Identity | Response
   if (raw.startsWith(OWNER_PREFIX)) return fail(403, "owner_session_not_allowed", "这是主人会话 token，不要拿来分享，这里只接受只读分享 token。");
   const row = SHARE_TOKEN.test(raw)
     ? await env.DB.prepare(
-        `SELECT k.id, k.token_hash AS hash, k.role, k.nickname, s.revoked_at IS NOT NULL OR k.revoked_at IS NOT NULL AS revoked
+        `SELECT k.id, k.token_hash AS hash, k.role, k.nickname, k.agent_type AS agentType, s.revoked_at IS NOT NULL OR k.revoked_at IS NOT NULL AS revoked
          FROM share_tokens s JOIN tokens k ON k.id = s.token_id WHERE s.token_hash = ?`,
       ).bind(await sha256Hex(raw)).first<Identity & { revoked: number }>()
     : null;

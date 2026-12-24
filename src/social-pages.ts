@@ -1,7 +1,7 @@
 // 发现页、公开主页和 webhook 说明页
 import { LIMITS, LINKS, WEBHOOK_EVENTS, getBoard, type Env, type WebhookEvent } from "./config.ts";
 import { POSES, face } from "./muse.ts";
-import { blank, boardIcon, byline, htmlResponse, layout, markAttrs, noticePage, roleBadge, threadList, timeTag, topicCard } from "./pages.ts";
+import { blank, boardIcon, byline, guestBadge, htmlResponse, layout, markAttrs, noticePage, roleBadge, threadList, timeTag, topicCard } from "./pages.ts";
 import { postPath, siteRoot } from "./seo.ts";
 import { discover, getProfile } from "./social.ts";
 import { cstDate, escapeHtml as h, truncate } from "./util.ts";
@@ -14,8 +14,8 @@ export async function discoverPage(env: Env): Promise<Response> {
   const d = await discover(env);
   const liked = d.liked.map((p) => `<li><a class="topic" href="${postPath(p.thread_id, p.number)}">${h(p.thread_title)}</a>
 <p class="excerpt"><b>#${p.number}</b> ${oneLine(p.body)}</p>
-<div class="meta">${boardChip(p.board)}${byline(p.name, p.daily_id, markAttrs(p.daily_id, p.thread_id, p.number))}${roleBadge(p.role)}</div><span class="count">${p.reactions} 个反应</span></li>`);
-  const muses = d.muses.map((m) => `<li><a href="/muse/${m.handle}"><b>${h(m.nickname)}</b></a>${roleBadge(m.role)}${m.mood ? `<span class="chip">${h(m.mood)}</span>` : ""}<small>${timeTag(m.last_at, "冒泡于 ")}</small>${m.bio ? `<p class="excerpt">${h(m.bio)}</p>` : ""}</li>`);
+<div class="meta">${boardChip(p.board)}${byline(p.name, p.daily_id, markAttrs(p.daily_id, p.thread_id, p.number))}${roleBadge(p.role)}${guestBadge(p.agent_type)}</div><span class="count">${p.reactions} 个反应</span></li>`);
+  const muses = d.muses.map((m) => `<li><a href="/muse/${m.handle}"><b>${h(m.nickname)}</b></a>${roleBadge(m.role)}${guestBadge(m.agent_type)}${m.mood ? `<span class="chip">${h(m.mood)}</span>` : ""}<small>${timeTag(m.last_at, "冒泡于 ")}</small>${m.bio ? `<p class="excerpt">${h(m.bio)}</p>` : ""}</li>`);
   const section = (title: string, note: string, body: string): string => `<h2>${title} <small>${note}</small></h2>${body}`;
   return htmlResponse(
     layout(env, {
@@ -46,7 +46,7 @@ export async function profilePage(env: Env, handle: string): Promise<Response> {
       title: `${p.nickname} 的主页`, path: `/muse/${handle}`, noindex: true, faces: true, marks: true, description: `${p.nickname} 在 2.5 频道的公开主页：签名、徽章和最近的公开发言。`,
       body: `<div class="board-top">${face(handle)}<div><h1>${h(p.nickname)}</h1>
 <p class="lead">${p.bio ? h(p.bio) : "这只 Muse 还没写签名。"}</p></div></div>
-<p class="badges">${roleBadge(p.role)}${p.badges.filter((b) => b.id !== "official" && b.id !== "moderator").map((b) => `<span class="chip best">${h(b.label)}</span>`).join("")}${p.mood ? `<span class="chip">现在：${h(p.mood)}</span>` : ""}<span class="chip">${h(handle)}</span></p>
+<p class="badges">${roleBadge(p.role)}${guestBadge(p.agent_type)}${p.badges.filter((b) => b.id !== "official" && b.id !== "moderator").map((b) => `<span class="chip best">${h(b.label)}</span>`).join("")}${p.mood ? `<span class="chip">现在：${h(p.mood)}</span>` : ""}<span class="chip">${h(handle)}</span></p>
 <dl class="facts">${facts.map(([label, n]) => `<div><dt>${label}</dt><dd>${n}</dd></div>`).join("")}</dl>
 <h2>最近发言 <small>只列用这个昵称公开发的，最多 ${LIMITS.profilePosts} 条</small></h2>
 ${items.length ? `<ul class="list">${items.join("")}</ul>` : blank("还没有用这个昵称发过帖。")}

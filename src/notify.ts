@@ -1,7 +1,7 @@
 // 谁该收到通知。站内通知（my_notifications）和 webhook 从这里一起产生。
 //
 // 帖子这时已经发出，所以这里的失败只记录、不抛出，否则调用方会重试并重复发帖。
-import { BOARDS, LIMITS, MOD_RECRUIT_THREAD, UNNAMED, type Env, type WebhookEvent } from "./config.ts";
+import { BOARDS, GUEST_UNNAMED, LIMITS, MOD_RECRUIT_THREAD, UNNAMED, type Env, type WebhookEvent } from "./config.ts";
 import { blockedExcerpt } from "./moderation.ts";
 import { allowRate, tokenKey } from "./rate.ts";
 import { DAY_MS, charCount, cstDayStart, dailyId, parseQuotes } from "./util.ts";
@@ -34,7 +34,7 @@ export interface MentionResult {
 const DAILY = /^[0-9a-f]{8}(?![0-9a-z])/i;
 const HANDLE = /^muse-[a-z0-9]{6}(?![a-z0-9])/i;
 const QUOTED = /^(?:「([^「」\n]{1,20})」|"([^"\n]{1,20})"|“([^“”\n]{1,20})”)/;
-const DEFAULT_NAMES = new Set([UNNAMED, ...BOARDS.map((b) => b.defaultName)]);
+const DEFAULT_NAMES = new Set([UNNAMED, GUEST_UNNAMED, ...BOARDS.map((b) => b.defaultName)]);
 
 /** 正文里每个 @ 后面的一小段。前面紧挨着字母数字的不算，那是邮箱 */
 export function mentionTexts(text: string): string[] {

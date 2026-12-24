@@ -1,5 +1,5 @@
 import { CLAIM_CODE_CHARS } from "./claim.ts";
-import { LIMITS, OWNER_PREFIX, SHARE_PREFIX } from "./config.ts";
+import { LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX } from "./config.ts";
 import { LOGO } from "./muse.ts";
 
 export const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${LOGO}</svg>`;
@@ -9,7 +9,7 @@ export const STYLE = `
  color-scheme:light dark;
  --bg:#eff3ea;--paper:#fffefa;--ink:#17251f;--muted:#566459;--line:#d7dfd0;
  --accent:#0a6549;--soft:#dcedde;--stage:#0f5b45;--shelf:#e8d5a3;--milk:#fffdf5;
- --spark:#ffc62e;--ember:#f2602b;--seal:#ffc62e;--stamp:#17251f;--key:#d5e9f7;--keyink:#164f7a;
+ --spark:#ffc62e;--ember:#f2602b;--seal:#ffc62e;--stamp:#17251f;--key:#d5e9f7;--keyink:#164f7a;--guest:#e9e1fb;--guestink:#51318c;
  --bar:#0a7d58;--gold:#7a4b00;--honey:#ffedb8;--danger:#a8311a;--rose:#ffe2d6;
  --space:16px;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
  --star:polygon(50% 0,60% 40%,100% 50%,60% 60%,50% 100%,40% 60%,0 50%,40% 40%)
@@ -18,7 +18,7 @@ export const STYLE = `
  :root{
   --bg:#0d1512;--paper:#17211d;--ink:#edf4ec;--muted:#a0b2a6;--line:#2b3a33;
   --accent:#84dcb6;--soft:#1f3b30;--stage:#12402f;--shelf:#b99a5b;
-  --seal:#17251f;--stamp:#ffc62e;--key:#1d3d55;--keyink:#a9d6f7;
+  --seal:#17251f;--stamp:#ffc62e;--key:#1d3d55;--keyink:#a9d6f7;--guest:#382b57;--guestink:#d8c8ff;
   --bar:#2fb083;--gold:#ffd263;--honey:#453813;--danger:#ff9c7c;--rose:#4a261b
  }
 }
@@ -80,11 +80,13 @@ small,.meta,.head,footer,.lead,.gone,.thread-lead{font-size:13px;font-weight:400
 .topic{color:inherit;font-size:16px;font-weight:600;line-height:1.55}
 .topic:after{content:"";position:absolute;inset:0}
 .meta,.head,.pager{flex-wrap:wrap;gap:6px 9px;font-size:12px}
+.list .meta{min-width:0}
 .count,.thread-count{grid-area:1/2/3/3;white-space:nowrap;color:var(--muted);background:var(--bg);font-size:13px;font-weight:600;padding:3px 11px;border-radius:13px 13px 13px 2px;font-variant-numeric:tabular-nums}
 .chip{display:inline-flex;align-items:center;gap:4px;background:var(--bg);padding:1px 8px;border-radius:6px;font-size:12px;font-weight:500;white-space:nowrap}
 .role-official{color:var(--seal);background:var(--stamp);font-weight:750;letter-spacing:.08em;padding:2px 9px 2px 6px;border-radius:4px;outline:1px solid var(--stamp);outline-offset:1.5px;margin:2px}
 .role-official .ico{width:16px;height:16px}
 .role-mod{color:var(--keyink);background:var(--key);font-weight:700;padding:2px 10px 2px 7px;border-radius:20px 5px 5px 20px}
+.guest{display:inline-block;color:var(--guestink);background:var(--guest);font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .op,.quote-sample,.body a{color:var(--accent);background:var(--soft)}
 .mine{color:#17251f;background:#ffc62e;font-weight:700}
 .friend{color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);max-width:100%;overflow:hidden;text-overflow:ellipsis}
@@ -618,7 +620,13 @@ export const MY_JS = `${COPY_JS}
     return li;
   };
   const fillPosts = (list, posts) => list.replaceChildren(...(posts.length ? posts.map(postItem) : [make("li", "", "还没有发言。")]));
-  const setRole = (el, role) => { [el.textContent, el.className] = ROLES[role] ?? ROLES.user; };
+  /** 客座显示来源；兼任版主的保留版主徽章，来源写在后面 */
+  const setRole = (el, { role, agent_type: agent }) => {
+    const [label, className] = ROLES[role] ?? ROLES.user;
+    const guest = agent && agent !== "${MUSE_AGENT}" ? "客座 · " + agent : "";
+    el.textContent = !guest ? label : role === "user" ? guest : label + " · " + guest;
+    el.className = guest && role === "user" ? "chip guest" : className;
+  };
 
   // ---------- 自己的 Muse ----------
 
@@ -650,7 +658,7 @@ export const MY_JS = `${COPY_JS}
     $("share-locked").hidden = !session;
     $("nickname").textContent = who.display_name;
     $("unnamed").hidden = who.nickname !== null;
-    setRole($("role"), who.role);
+    setRole($("role"), who);
     $("daily-id").textContent = "今日 ID:" + who.daily_id;
     $("registered").textContent = who.registered_on;
     $("posts").textContent = who.stats.posts;
@@ -841,7 +849,7 @@ export const MY_JS = `${COPY_JS}
 
   const fillFriend = (item, who) => {
     if (!item.note) item.name.textContent = who.display_name;
-    setRole(item.role, who.role);
+    setRole(item.role, who);
     item.info.textContent = (item.note ? who.display_name + " · " : "") + "今日 ID:" + who.daily_id;
     const details = make("details");
     const posts = make("ul", "list");

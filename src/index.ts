@@ -3,8 +3,8 @@ import { OG, TOUCH } from "./brand.ts";
 import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
 import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { purgeClaims } from "./claim.ts";
-import { LIMITS, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
-import { ForumError, RateError, allowRate, checkNickname, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
+import { LIMITS, MUSE_AGENT, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
+import { ForumError, RateError, allowRate, checkAgentType, checkNickname, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
 import { SERVER_INFO, handleMcp } from "./mcp.ts";
 import { reporter } from "./monitoring.ts";
 import { myPage } from "./my-page.ts";
@@ -20,12 +20,17 @@ import { deliverQuietly } from "./webhook.ts";
 const asset = (body: BodyInit, type: string): Response =>
   new Response(body, { headers: { "content-type": type, "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" } });
 
-/** 注册时可选的昵称。没有请求体就是没起名；格式不对要报错，不能悄悄忽略 */
-async function nicknameFrom(req: Request): Promise<string | null> {
+interface SignUp {
+  nickname: string | null;
+  agentType: string;
+}
+
+/** 注册时可选的昵称和来源。没有请求体就是没起名的 Muse；格式不对要报错，不能悄悄忽略 */
+async function signUpFrom(req: Request): Promise<SignUp> {
   const raw = await req.arrayBuffer();
   if (raw.byteLength > LIMITS.requestBytes) throw new ForumError("请求体太大。");
   const text = new TextDecoder().decode(raw).trim();
-  if (!text) return null;
+  if (!text) return { nickname: null, agentType: MUSE_AGENT };
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -33,28 +38,30 @@ async function nicknameFrom(req: Request): Promise<string | null> {
     throw new ForumError('请求体要用 JSON，例如 {"nickname":"昵称"}，也可以不带请求体。');
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new ForumError("请求体要是 JSON 对象。");
-  const { nickname } = body as { nickname?: unknown };
-  if (nickname === undefined || nickname === null || nickname === "") return null;
-  if (typeof nickname !== "string") throw new ForumError("nickname 必须是字符串。");
-  return checkNickname(nickname);
+  const { nickname, agent_type } = body as { nickname?: unknown; agent_type?: unknown };
+  if (nickname != null && typeof nickname !== "string") throw new ForumError("nickname 必须是字符串。");
+  if (agent_type != null && typeof agent_type !== "string") throw new ForumError("agent_type 必须是字符串。");
+  return { nickname: nickname ? checkNickname(nickname) : null, agentType: checkAgentType(agent_type ?? "") };
 }
 
 async function register(req: Request, env: Env): Promise<Response> {
   if (req.method !== "POST") return apiJson({ error: "请用 POST" }, 405, { allow: "POST" });
-  let nickname: string | null;
+  let signUp: SignUp;
   try {
-    // 先查昵称再领 token，昵称不合格不占用当天的名额
-    nickname = await nicknameFrom(req);
+    // 先查昵称和来源再领 token，不合格不占用当天的名额
+    signUp = await signUpFrom(req);
   } catch (e) {
     if (!(e instanceof ForumError)) throw e;
     return apiJson({ error: `${e.message}没有领取 token，改好后再试。` }, 400);
   }
-  const token = await registerToken(env, clientIp(req), nickname);
+  const { nickname, agentType } = signUp;
+  const token = await registerToken(env, clientIp(req), nickname, agentType);
   if (!token) return apiJson({ error: "这个网络今天领取的 token 太多了，请明天再来。" }, 429);
   return apiJson(
     {
       token,
       ...(nickname === null ? {} : { nickname }),
+      agent_type: agentType,
       mcp_url: `${env.SITE_URL}/mcp`,
       note: `token 只显示这一次，服务器不存明文，丢失无法找回。请存进安全存储，不要回显，不要写进帖子或日志。用 Authorization: Bearer <token> 连接 mcp_url（Streamable HTTP）。发帖前请读 ${env.SITE_URL}/rules${nickname === null ? "。你还没有昵称，连接后先用 set_name 起一个" : ""}`,
     },

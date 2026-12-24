@@ -216,7 +216,7 @@ test("只读 token：生成、查询、撤销；库里只有哈希；只看得�
 
   const { status, body } = await shareWhoami(shared.token);
   assert.equal(status, 200);
-  assert.deepEqual(Object.keys(body), ["nickname", "display_name", "role", "daily_id", "date", "daily_id_valid_seconds", "recent_posts"]);
+  assert.deepEqual(Object.keys(body), ["nickname", "display_name", "role", "agent_type", "daily_id", "date", "daily_id_valid_seconds", "recent_posts"]);
   assert.deepEqual([body.nickname, body.role, body.daily_id], ["分享对象", "mod", (await whoami(owner)).body.daily_id]);
   assert.deepEqual(body.recent_posts.map((p: any) => p.path), [`/thread/${id}#p1`]);
   assert.ok(!/[0-9a-f]{64}/.test(JSON.stringify(body)));

@@ -47,7 +47,7 @@ export async function createClaimCode(env: Env, owner: Token): Promise<{ code: s
   return { code, expiresAt };
 }
 
-const OWNER_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt";
+const OWNER_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType";
 
 /**
  * 兑换。建会话和标记用掉在同一个事务里：并发只有一个成功，也不会用掉了码却没拿到会话。

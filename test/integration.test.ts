@@ -11,7 +11,7 @@ test("注册：返回字段正确，库里只有哈希，同 IP 有每日上限"
   const post = () => get("/api/register", { method: "POST", headers: { "cf-connecting-ip": "2001:db8::1" } });
   const res = await post();
   const body = (await res.json()) as Record<string, string>;
-  assert.deepEqual(Object.keys(body), ["token", "mcp_url", "note"]);
+  assert.deepEqual(Object.keys(body), ["token", "agent_type", "mcp_url", "note"]);
   assert.match(body.token!, /^[0-9a-f]{64}$/);
   assert.equal(body.mcp_url, `${SITE}/mcp`);
   const rows = JSON.stringify((await db.prepare("SELECT * FROM tokens").all()).results);
