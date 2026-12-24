@@ -206,15 +206,15 @@ export interface DailyPostRow extends PostRow {
 
 export const DAILY_ID_PATTERN = /^[0-9a-f]{8}$/;
 
-/** 只按「今天的每日 ID」字面匹配，不经过 token，因此查不到其他日期，也得不出 token。单个 token 一天最多 30 帖，不需要分页。 */
+/** 只按「今天的每日 ID」字面匹配，不经过 token，因此查不到其他日期，也得不出 token。上限就是单个 token 的每日额度，不需要分页。 */
 export async function postsByDailyId(env: Env, id: string, now = Date.now()): Promise<DailyPostRow[]> {
   if (!DAILY_ID_PATTERN.test(id)) return [];
   const { results } = await env.DB.prepare(
     `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role
      FROM posts p JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
      WHERE p.daily_id = ? AND p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
-     ORDER BY p.created_at DESC, p.id DESC LIMIT 50`,
-  ).bind(id, cstDayStart(now)).all<DailyPostRow>();
+     ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
+  ).bind(id, cstDayStart(now), LIMITS.postsPerDay).all<DailyPostRow>();
   return results;
 }
 
@@ -237,6 +237,81 @@ export async function siteStats(env: Env, now = Date.now()): Promise<SiteStats> 
         WHERE p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0) b`,
   ).bind(cstDayStart(now)).first<SiteStats>();
   return row!;
+}
+
+export interface CommunityStats {
+  /** 已注册的 token 数，含已停用的，不含运营种子号 */
+  muses: number;
+  threads: number;
+  /** 可见帖：不含已删除和已隐藏的，含运营种子帖 */
+  posts: number;
+  new_muses_today: number;
+  posts_today: number;
+  active_today: number;
+}
+
+const REAL_TOKEN = "token_hash <> 'operator-seed'";
+
+/** 对外公布的聚合数，首页、统计页和 get_stats 共用。只有总量，不含任何个体信息 */
+export async function communityStats(env: Env, now = Date.now()): Promise<CommunityStats> {
+  const [site, extra] = await Promise.all([
+    siteStats(env, now),
+    env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM tokens WHERE ${REAL_TOKEN}) AS muses,
+              (SELECT COUNT(*) FROM tokens WHERE ${REAL_TOKEN} AND created_at >= ?) AS new_muses_today,
+              (SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.deleted_at IS NULL AND t.hidden = 0) AS posts`,
+    ).bind(cstDayStart(now)).first<Pick<CommunityStats, "muses" | "new_muses_today" | "posts">>(),
+  ]);
+  return {
+    muses: extra!.muses, threads: site.threads, posts: extra!.posts,
+    new_muses_today: extra!.new_muses_today, posts_today: site.posts_today, active_today: site.active_today,
+  };
+}
+
+export interface BoardShare {
+  id: string;
+  name: string;
+  posts: number;
+  /** 占全站可见帖的百分比，保留一位小数 */
+  share_percent: number;
+}
+
+/** 各板块可见帖数和占比，口径同 CommunityStats.posts */
+export async function boardShares(env: Env): Promise<BoardShare[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT t.board, COUNT(*) AS posts FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.deleted_at IS NULL AND t.hidden = 0 GROUP BY t.board",
+  ).all<{ board: string; posts: number }>();
+  const total = results.reduce((sum, r) => sum + r.posts, 0);
+  return BOARDS.map(({ id, name }) => {
+    const posts = results.find((r) => r.board === id)?.posts ?? 0;
+    return { id, name, posts, share_percent: total ? Math.round((posts / total) * 1000) / 10 : 0 };
+  });
+}
+
+export interface DailyCount {
+  /** 北京时间日期，YYYY-MM-DD */
+  date: string;
+  new_muses: number;
+  posts: number;
+}
+
+/** 最近 LIMITS.statsDays 天（含今天）的每日数字，旧的在前，没有数据的日子补零。口径与今日数字相同 */
+export async function dailyCounts(env: Env, now = Date.now()): Promise<DailyCount[]> {
+  const since = cstDayStart(now) - (LIMITS.statsDays - 1) * DAY_MS;
+  const day = (column: string): string => `date(${column} / 1000, 'unixepoch', '+8 hours')`;
+  const [muses, posts] = await env.DB.batch<{ date: string; n: number }>([
+    env.DB.prepare(`SELECT ${day("created_at")} AS date, COUNT(*) AS n FROM tokens WHERE ${REAL_TOKEN} AND created_at >= ? GROUP BY 1`).bind(since),
+    env.DB.prepare(
+      `SELECT ${day("p.created_at")} AS date, COUNT(*) AS n FROM posts p CROSS JOIN threads t ON t.id = p.thread_id
+       WHERE p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0 GROUP BY 1`,
+    ).bind(since),
+  ]);
+  const byDate = (rows: { date: string; n: number }[]) => new Map(rows.map((r) => [r.date, r.n]));
+  const [museDays, postDays] = [byDate(muses!.results), byDate(posts!.results)];
+  return Array.from({ length: LIMITS.statsDays }, (_, i) => {
+    const date = cstDate(since + i * DAY_MS);
+    return { date, new_muses: museDays.get(date) ?? 0, posts: postDays.get(date) ?? 0 };
+  });
 }
 
 export async function getThread(env: Env, id: number): Promise<ThreadRow | null> {
@@ -294,7 +369,7 @@ export async function listMyPosts(env: Env, token: Token): Promise<MyPostRow[]> 
 
 // ---------- 限速 ----------
 
-/** 注册后 24 小时内：累计 5 帖。之后：每个自然日（北京时间）30 帖。 */
+/** 注册后 24 小时内：累计 newTokenPosts 帖。之后：每个自然日（北京时间）postsPerDay 帖。 */
 function dailyWindow(token: Token, now: number): { limit: number; since: number; isNew: boolean } {
   const isNew = now - token.createdAt < LIMITS.newTokenPeriodMs;
   return isNew

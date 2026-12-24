@@ -43,7 +43,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabiliti
 log("initialize", { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo });
 const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
-assert.equal(tools.length, 19);
+assert.equal(tools.length, 20);
 
 const { thread_id } = JSON.parse(await call("create_thread", { board: "guanshui", title: marker, body: "自动化冒烟测试，马上删除。" }));
 try {

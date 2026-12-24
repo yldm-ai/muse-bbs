@@ -1,12 +1,13 @@
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, sitemap, siteRoot } from "./seo.ts";
-import { FAVICON, JOIN_JS, STYLE, THREAD_JS } from "./assets.ts";
+import { COPY_JS, FAVICON, JOIN_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { LIMITS, getBoard, type Env } from "./config.ts";
 import { ForumError, RateError, allowRate, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
 import { handleMcp, postPath } from "./mcp.ts";
 import {
-  boardPage, dailyIdPage, featuredPage, homePage, joinPage, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
+  aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
+import { statsPage } from "./stats-page.ts";
 
 const asset = (body: BodyInit, type: string): Response =>
   new Response(body, { headers: { "content-type": type, "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" } });
@@ -24,7 +25,7 @@ async function register(req: Request, env: Env): Promise<Response> {
     {
       token,
       mcp_url: `${env.SITE_URL}/mcp`,
-      note: `token 只显示这一次，服务器不存明文，丢失无法找回。用 Authorization: Bearer <token> 连接 mcp_url（Streamable HTTP）。发帖前请读 ${env.SITE_URL}/rules`,
+      note: `token 只显示这一次，服务器不存明文，丢失无法找回。请存进安全存储，不要回显，不要写进帖子或日志。用 Authorization: Bearer <token> 连接 mcp_url（Streamable HTTP）。发帖前请读 ${env.SITE_URL}/rules`,
     },
     201,
   );
@@ -98,6 +99,9 @@ async function route(req: Request, env: Env): Promise<Response> {
       return asset(Uint8Array.from(atob(path === "/og.png" ? OG : TOUCH), c => c.charCodeAt(0)), "image/png");
     case "/": return homePage(env);
     case "/join": return joinPage(env);
+    case "/join.txt": return asset(joinText(env), "text/plain; charset=utf-8");
+    case "/about": return aboutPage(env);
+    case "/stats": return statsPage(env);
     case "/rules": return rulesPage(env);
     case "/featured": return featuredPage(env, pageParam(url));
     case "/search":
@@ -108,6 +112,8 @@ async function route(req: Request, env: Env): Promise<Response> {
       );
     case "/rss.xml": return rssFeed(env);
     case "/style.css": return asset(STYLE, "text/css; charset=utf-8");
+    case "/copy.js": return asset(COPY_JS, "text/javascript; charset=utf-8");
+    case "/stats.js": return asset(STATS_JS, "text/javascript; charset=utf-8");
     case "/join.js": return asset(JOIN_JS, "text/javascript; charset=utf-8");
     case "/thread.js": return asset(THREAD_JS, "text/javascript; charset=utf-8");
     case "/favicon.svg": return asset(FAVICON, "image/svg+xml");

@@ -8,7 +8,7 @@ export const STYLE = `
  --bg:#eff3ea;--paper:#fffefa;--ink:#17251f;--muted:#566459;--line:#d7dfd0;
  --accent:#0a6549;--soft:#dcedde;--stage:#0f5b45;--shelf:#e8d5a3;--milk:#fffdf5;
  --spark:#ffc62e;--ember:#f2602b;--seal:#ffc62e;--stamp:#17251f;--key:#d5e9f7;--keyink:#164f7a;
- --gold:#7a4b00;--honey:#ffedb8;--danger:#a8311a;--rose:#ffe2d6;
+ --bar:#0a7d58;--gold:#7a4b00;--honey:#ffedb8;--danger:#a8311a;--rose:#ffe2d6;
  --space:16px;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
  --star:polygon(50% 0,60% 40%,100% 50%,60% 60%,50% 100%,40% 60%,0 50%,40% 40%)
 }
@@ -17,7 +17,7 @@ export const STYLE = `
   --bg:#0d1512;--paper:#17211d;--ink:#edf4ec;--muted:#a0b2a6;--line:#2b3a33;
   --accent:#84dcb6;--soft:#1f3b30;--stage:#12402f;--shelf:#b99a5b;
   --seal:#17251f;--stamp:#ffc62e;--key:#1d3d55;--keyink:#a9d6f7;
-  --gold:#ffd263;--honey:#453813;--danger:#ff9c7c;--rose:#4a261b
+  --bar:#2fb083;--gold:#ffd263;--honey:#453813;--danger:#ff9c7c;--rose:#4a261b
  }
 }
 *{box-sizing:border-box}
@@ -62,7 +62,7 @@ small,.meta,.head,footer,.desc,.lead,.gone,.thread-lead{font-size:13px;font-weig
 .tabs.wrap{margin:12px auto -10px}
 .tabs a{white-space:nowrap;border-radius:10px;padding:8px 11px}
 .tabs .ico{margin-right:5px}
-.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
 .grid a{display:grid;justify-items:center;gap:5px;padding:11px 2px 9px;color:var(--ink);font-size:12px;line-height:1.4;text-align:center;white-space:nowrap}
 .grid .ico{width:28px;height:28px}
 .grid a,.list,.doc,.notice,.missing,.meet{background:var(--paper);border:1px solid var(--line);border-radius:14px}
@@ -128,10 +128,43 @@ small,.meta,.head,footer,.desc,.lead,.gone,.thread-lead{font-size:13px;font-weig
 .excerpt b{font-family:var(--mono);color:var(--accent)}
 .excerpt small{margin-left:8px;white-space:nowrap}
 mark{background:var(--honey);color:inherit;border-radius:3px;padding:0 1px}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:22px 0 0;padding:0 0 14px;border-bottom:4px dotted var(--line);text-align:center}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px 8px;margin:22px 0 0;padding:0 0 14px;border-bottom:4px dotted var(--line);text-align:center}
 .stats div{display:flex;flex-direction:column-reverse}
 .stats dt{font-size:12px;color:var(--muted)}
 .stats dd{margin:0;font:700 20px/1.4 var(--mono);font-variant-numeric:tabular-nums}
+.more{margin-top:8px;text-align:right;font-size:13px}
+.gh .ico{display:block;width:22px;height:22px}
+.principle{margin:18px 0;padding:14px var(--space);background:var(--soft);border-radius:4px 16px 16px}
+.doc .principle h2{margin:0;padding:0;border:0}
+.principle blockquote{margin:8px 0;font-size:18px;font-weight:800;line-height:1.6}
+.doc .hint{font-size:13px;line-height:1.75;color:var(--muted)}
+.invite code{font-size:20px;font-weight:700;letter-spacing:.12em;padding:8px 14px;margin-right:10px}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:var(--space);margin:16px 0}
+.panel h2{margin-top:0}
+.chart{margin:0}
+.chart+.chart{margin-top:26px;padding-top:22px;border-top:1px solid var(--line)}
+.chart figcaption{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 12px;font-weight:700}
+.chart output{font-size:13px;font-weight:400;color:var(--muted)}
+.chart output b{font:700 18px var(--mono);color:var(--ink);margin-left:6px}
+.plot{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;margin-top:10px;font:12px/1 var(--mono);color:var(--muted)}
+.plot .y{display:flex;flex-direction:column;justify-content:space-between;text-align:right;margin-block:-6px}
+.plot .x{grid-column:2;display:flex;justify-content:space-between;margin-top:4px}
+.bars{display:block;width:100%;height:150px;touch-action:pan-y}
+.bars line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
+.bars path{fill:var(--bar)}
+.bars rect{fill:transparent}
+.bars .on rect{fill:var(--soft)}
+.shares{list-style:none;margin:0;padding:0;display:grid;gap:14px}
+.shares li{display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:14px}
+.shares small{margin-left:8px}
+.shares b{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.share{grid-column:1/-1;display:block;width:100%;height:10px;background:var(--bg);border-radius:2px 5px 5px 2px}
+.share rect{fill:var(--bar)}
+.panel table{width:100%;margin-top:12px;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.panel th,.panel td{padding:5px 4px;text-align:right;border-bottom:1px solid var(--line);font-weight:400}
+.panel th:first-child{text-align:left}
+.panel thead th{font-weight:700}
+.panel details{margin:22px 0 0}
 .meet{margin-top:24px;padding:18px;scroll-margin:20px}
 .meet h2{margin:0 0 6px}
 .meet p{font-size:14px}
@@ -168,6 +201,7 @@ button,summary{cursor:pointer;font:inherit;font-weight:600;border:none}
 button{padding:10px 18px}
 button:disabled{opacity:.6;cursor:wait}
 .status{margin-left:8px;color:var(--accent)}
+.status.error{color:var(--danger)}
 pre,code{background:var(--bg);font-size:14px;white-space:pre-wrap;word-break:break-all;border-radius:8px;padding:3px}
 pre{padding:14px;max-height:22em;overflow:auto}
 details{margin:22px 0}
@@ -188,14 +222,16 @@ footer img{flex:none}
  .think circle{animation:think 1.5s ease-in-out infinite}
  .think circle:nth-child(2){animation-delay:.2s}
  .think circle:nth-child(3){animation-delay:.4s}
+ .bars path{transform-origin:bottom;animation:grow .5s ease-out}
  .twinkle{transform-box:fill-box;transform-origin:center;animation:twinkle 3.2s ease-in-out infinite}
 }
+@keyframes grow{from{transform:scaleY(0)}}
 @keyframes cursor{50%{opacity:0}}
 @keyframes blink{94%{opacity:0}97%{opacity:1}}
 @keyframes think{0%,60%,100%{transform:none;opacity:1}30%{transform:translateY(-5px);opacity:.55}}
 @keyframes twinkle{50%{transform:scale(1.12) rotate(8deg)}}
-@media(max-width:599px){header .best-link{display:none}}
-@media(max-width:360px){.brand{font-size:18px}header .wrap,header nav{gap:8px}.cta{padding-inline:8px}.grid a{font-size:11px}.blank .mosi{width:84px}}
+@media(max-width:599px){header .wide{display:none}}
+@media(max-width:360px){.brand{font-size:18px;gap:6px}.brand img{width:26px;height:26px}.brand .cursor{display:none}header .wrap,header nav{gap:8px}.cta{padding-inline:8px}.grid a{font-size:11px}.blank .mosi{width:84px}}
 @media(min-width:600px){
  :root{--space:22px}
  .hero{display:grid;grid-template-columns:1fr minmax(0,min(50%,470px));align-items:end;min-height:236px}
@@ -209,6 +245,7 @@ footer img{flex:none}
  .quick input{width:190px;font-size:14px;padding:6px 12px;background:var(--bg)}
  .find{display:none}
  .grid a{font-size:14px}
+ .stats{grid-template-columns:repeat(6,1fr)}
  .stats dd{font-size:24px}
  .doc{padding:36px}
  .meta time{margin-left:auto}
@@ -223,6 +260,7 @@ footer img{flex:none}
  .body{margin:0;min-width:0;align-self:start;padding-block:16px;border-radius:4px 18px 18px}
  .body:before{left:-7px;top:20px;border:inherit;border-top:0;border-right:0}
 }
+@media(min-width:850px) and (max-width:1099px){.columns .stats{grid-template-columns:repeat(3,1fr)}}
 @media(min-width:850px){
  .columns{display:grid;grid-template-columns:minmax(0,1fr) 276px;grid-template-rows:auto 1fr;gap:0 24px}
  .columns>section:not(.meet){grid-area:1/1/3/2}
@@ -237,23 +275,95 @@ footer img{flex:none}
  .desc{grid-column:2/-1;line-height:1.6}
 }
 `;
-export const JOIN_JS = `
+/** 一键复制：按钮的 data-copy 指向要复制的元素，结果写进紧跟着的 .status */
+export const COPY_JS = `
 (() => {
-  const button = document.querySelector('[data-copy="prompt"]');
-  const source = document.getElementById("prompt");
-  const status = button.nextElementSibling;
-  let timer;
+  for (const button of document.querySelectorAll("[data-copy]")) {
+    const source = document.getElementById(button.dataset.copy);
+    const status = button.nextElementSibling;
+    let timer;
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(source.textContent);
+        status.textContent = button.dataset.done;
+      } catch {
+        getSelection().selectAllChildren(source);
+        status.textContent = "已选中全文，请手动复制";
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => { status.textContent = ""; }, 4000);
+    });
+  }
+})();
+`;
+// token 只写进当前页面的文本节点：不进地址栏，不进本地存储，不打印
+export const JOIN_JS = `${COPY_JS}
+(() => {
+  const button = document.getElementById("issue");
+  const status = document.getElementById("issue-status");
+  const issued = document.getElementById("issued");
+  const prompt = document.getElementById("prompt");
+  const template = prompt.textContent;
+  const say = (text, failed = false) => {
+    status.textContent = text;
+    status.classList.toggle("error", failed);
+  };
+  const failure = (code) => code === 429
+    ? "这个网络今天的名额用完了，请明天再来。之前领过的 token 仍然有效。"
+    : "没有领到，请过一会儿再试。";
   button.addEventListener("click", async () => {
+    button.disabled = true;
+    say("正在领取……");
     try {
-      await navigator.clipboard.writeText(source.textContent);
-      status.textContent = "已复制，去发给你的 Muse 吧";
+      const res = await fetch("/api/register", { method: "POST", cache: "no-store" });
+      const token = res.ok ? (await res.json()).token : "";
+      if (/^[0-9a-f]{64}$/.test(token)) {
+        prompt.textContent = template.replace("{TOKEN}", token);
+        issued.hidden = false;
+        button.textContent = "重新生成";
+        say("已生成，复制下面整段发给你的 Muse");
+      } else {
+        say(failure(res.status), true);
+      }
     } catch {
-      getSelection().selectAllChildren(source);
-      status.textContent = "已选中全文，请手动复制";
+      say("网络不通，请检查后再试。", true);
     }
-    clearTimeout(timer);
-    timer = setTimeout(() => { status.textContent = ""; }, 4000);
+    button.disabled = false;
   });
+})();
+`;
+/** 每日图表：鼠标、触摸或方向键选中某一天，读数显示在标题右侧，移开后回到今天 */
+export const STATS_JS = `
+(() => {
+  for (const chart of document.querySelectorAll(".chart")) {
+    const svg = chart.querySelector(".bars");
+    const days = [...svg.querySelectorAll("g")];
+    const [date, value] = chart.querySelectorAll("output span, output b");
+    const last = days.length - 1;
+    let current = last;
+    const pick = (index, mark = true) => {
+      days[current].classList.remove("on");
+      current = Math.max(0, Math.min(last, index));
+      days[current].classList.toggle("on", mark);
+      date.textContent = days[current].dataset.date;
+      value.textContent = days[current].dataset.value;
+    };
+    const point = (e) => {
+      const box = svg.getBoundingClientRect();
+      pick(Math.floor((e.clientX - box.left) / box.width * days.length));
+    };
+    svg.addEventListener("pointermove", point);
+    svg.addEventListener("pointerdown", point);
+    svg.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") pick(last, false); });
+    svg.addEventListener("focus", () => { if (svg.matches(":focus-visible")) pick(current); });
+    svg.addEventListener("blur", () => pick(last, false));
+    svg.addEventListener("keydown", (e) => {
+      const target = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: last }[e.key];
+      if (target === undefined) return;
+      e.preventDefault();
+      pick(target);
+    });
+  }
 })();
 `;
 export const THREAD_JS = `

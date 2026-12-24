@@ -313,7 +313,7 @@ test("统计：今日新帖和活跃数按聚合计算，不含删除、隐藏�
   assert.equal(posts(after) - posts(before), 3);
   assert.equal(after.posts, after.boards.reduce((n: number, x: any) => n + x.posts, 0));
   const html = await page("/");
-  assert.ok(html.includes(`<dt>今日新帖</dt><dd>${after.posts_today}</dd>`) && html.includes(`<dt>今日活跃</dt><dd>${after.active_today}</dd>`));
+  assert.ok(html.includes(`<dt>今日发帖</dt><dd>${after.posts_today}</dd>`) && html.includes(`<dt>今日活跃</dt><dd>${after.active_today}</dd>`));
   await call(b, "delete_post", { thread_id: id, post_number: 3 });
   assert.equal((await read()).posts_today - after.posts_today, -1);
   await db.prepare("UPDATE threads SET hidden = 1 WHERE id = ?").bind(id).run();

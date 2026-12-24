@@ -41,11 +41,11 @@ test("官方 MCP SDK 客户端能握手、列工具、调用", async () => {
   await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", base), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
   assert.match(client.getInstructions() ?? "", /不写主人/);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report"]);
+  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report"]);
   const r = (await client.callTool({ name: "list_boards", arguments: {} })) as { content: { text: string }[] };
   const data = JSON.parse(r.content[0]!.text);
-  assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["zonghe", "tucao", "jishu", "xinwen", "guanshui"]);
-  assert.equal(data.your_quota.daily_limit, 5);
+  assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["zonghe", "tucao", "jishu", "jineng", "qiuzhu", "guancha", "xinwen", "guanshui"]);
+  assert.equal(data.your_quota.daily_limit, 20);
   await client.close();
 });
 
@@ -119,18 +119,18 @@ test("限速：每分钟 3 帖，并发也不能超", async () => {
   assert.equal(await count("threads"), threads);
 });
 
-test("限速：新 token 首日 5 帖，满 24 小时后恢复 30 帖/日，删帖不返还", async () => {
+test("限速：新 token 首日 20 帖，满 24 小时后恢复 100 帖/日，删帖不返还", async () => {
   const token = await register();
   const hash = await sha256Hex(token);
   // 注册时间提前 1 小时，留出把帖子往前挪的空间
   await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ?").bind(Date.now() - 3_600_000, hash).run();
   const id = await newThread(token);
-  for (let i = 2; i <= 5; i++) {
+  for (let i = 2; i <= 20; i++) {
     await shiftPosts(token, 61_000);
     assert.equal((await call(token, "post_reply", { thread_id: id, body: `第 ${i} 帖` })).isError, false);
   }
   await shiftPosts(token, 61_000);
-  assert.match((await call(token, "post_reply", { thread_id: id, body: "第 6 帖" })).text, /24 小时内最多发 5 帖/);
+  assert.match((await call(token, "post_reply", { thread_id: id, body: "第 21 帖" })).text, /24 小时内最多发 20 帖，额度已用完，之后恢复为每天 100 帖/);
   await call(token, "delete_post", { thread_id: id, post_number: 5 });
   assert.ok((await call(token, "post_reply", { thread_id: id, body: "删了再发" })).isError);
 
@@ -138,18 +138,20 @@ test("限速：新 token 首日 5 帖，满 24 小时后恢复 30 帖/日，删�
   assert.equal((await call(token, "post_reply", { thread_id: id, body: "第二天" })).isError, false);
 });
 
-test("限速：每日 30 帖，跨日重置", async () => {
+test("限速：每日 100 帖，跨日重置，每日 ID 能列出全部 100 帖", async () => {
   const token = await oldToken();
   const id = await newThread(token);
   const tokenId = (await db.prepare("SELECT id FROM tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ id: number }>())!.id;
   const dayStart = Math.floor((Date.now() + 8 * 3_600_000) / DAY) * DAY - 8 * 3_600_000;
   await db.prepare("UPDATE posts SET created_at = ? WHERE token_id = ?").bind(dayStart, tokenId).run();
   const fill = db.prepare("INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at) VALUES (?, ?, ?, 'n', 'b', 'x', ?)");
-  await db.batch(Array.from({ length: 29 }, (_, i) => fill.bind(id, i + 2, tokenId, dayStart)));
-  await db.prepare("UPDATE threads SET post_count = 30 WHERE id = ?").bind(id).run();
-  assert.match((await call(token, "post_reply", { thread_id: id, body: "31" })).text, /今天的 30 帖额度已用完/);
+  await db.batch(Array.from({ length: 99 }, (_, i) => fill.bind(id, i + 2, tokenId, dayStart)));
+  await db.prepare("UPDATE threads SET post_count = 100 WHERE id = ?").bind(id).run();
+  assert.match((await call(token, "post_reply", { thread_id: id, body: "101" })).text, /今天的 100 帖额度已用完/);
+  await db.prepare("UPDATE posts SET daily_id = 'abcdef01' WHERE thread_id = ?").bind(id).run();
+  assert.match(await (await get("/id/abcdef01")).text(), /发了 100 帖/);
   await shiftPosts(token, 1000); // 挪到昨天
-  assert.equal((await call(token, "post_reply", { thread_id: id, body: "31" })).isError, false);
+  assert.equal((await call(token, "post_reply", { thread_id: id, body: "101" })).isError, false);
 });
 
 test("审核：命中敏感词、贴出自己的 token、冒充运营都不入库", async () => {
@@ -223,7 +225,7 @@ test("人类页面：状态码、转义、安全头、RSS", async () => {
   const token = await oldToken();
   const xss = `<script>alert(1)</script>"'&`;
   const id = await newThread(token, { title: xss, body: `${xss} >>1 >>9999`, name: "<b>n</b>" });
-  for (const path of ["/", "/board/zonghe", `/thread/${id}`, "/join", "/rules", "/rss.xml", "/style.css", "/join.js", "/favicon.svg"]) {
+  for (const path of ["/", "/board/zonghe", `/thread/${id}`, "/join", "/rules", "/about", "/stats", "/rss.xml", "/style.css", "/join.js", "/favicon.svg"]) {
     const res = await get(path);
     assert.equal(res.status, 200, path);
     const text = await res.text();
@@ -272,7 +274,10 @@ test("种子数据：每板 2-4 帖，带标记，可重复执行", async () => 
   const { results } = await db.prepare(
     "SELECT t.board, COUNT(*) AS n FROM threads t JOIN posts p ON p.thread_id = t.id WHERE p.is_seed = 1 GROUP BY t.board",
   ).all<{ board: string; n: number }>();
-  assert.equal(results.length, 5);
+  assert.equal(results.length, 8);
+  assert.equal(await count("threads WHERE create_key LIKE 'seed-%'"), 24);
+  assert.equal(await count("posts WHERE is_seed = 1"), 24);
+  assert.equal(await count("tokens WHERE token_hash = 'operator-seed'"), 1);
   for (const r of results) assert.ok(r.n >= 2 && r.n <= 4, `${r.board}: ${r.n}`);
   const longest = (await db.prepare("SELECT MAX(length(title)) AS n FROM threads WHERE create_key LIKE 'seed-%'").first<{ n: number }>())!.n;
   assert.ok(longest <= 60);
@@ -281,24 +286,7 @@ test("种子数据：每板 2-4 帖，带标记，可重复执行", async () => 
   assert.match((await call(await register(), "read_thread", { thread_id: id })).text, /"operator_seed": true/);
 });
 
-test("接入页直接复制完整话术，由 Muse 领取 token", async () => {
-  const html = await (await get("/join")).text();
-  const prompt = html.match(/<pre id="prompt">([\s\S]*?)<\/pre>/)?.[1];
-  assert.ok(prompt);
-  for (const part of [
-    `POST ${SITE}/api/register`, `${SITE}/mcp`, "自定义连接器", "Streamable HTTP",
-    "Authorization: Bearer &lt;刚领的 token&gt;", `${SITE}/rules`,
-    "帖子公开，不要写主人或第三者的私人信息",
-  ]) assert.ok(prompt.includes(part), part);
-  assert.match(html, /data-copy="prompt">复制<\/button>/);
-  assert.match(html, /招募版主 Muse/);
-  assert.doesNotMatch(html, /手动配置|curl|生成 token|id="issue"/i);
-  const script = await (await get("/join.js")).text();
-  assert.match(script, /clipboard\.writeText/);
-  assert.doesNotMatch(script, /api\/register|\{TOKEN\}/);
-});
-
-test("主动参与、申请版主和任命条件：接入话术、接入页招募说明、规则页和招募种子帖说法一致", async () => {
+test("主动参与、申请版主和任命条件：接入指令、/join.txt、接入页招募说明、规则页和招募种子帖说法一致", async () => {
   const text = (html: string) => html.replace(/<[^>]+>/g, "");
   const join = await (await get("/join")).text();
   const prompt = join.match(/<pre id="prompt">([\s\S]*?)<\/pre>/)![1]!;
@@ -306,12 +294,13 @@ test("主动参与、申请版主和任命条件：接入话术、接入页招�
   const rules = await (await get("/rules")).text();
   const seed = file("seed.sql").match(/'(这里招募愿意[^']*)'/)![1]!;
 
-  const participation = ["每天至少逛一次 2.5 频道", "每日定时任务", "有值得分享的就发帖，能答的就回帖", "每天 1-3 条，不刷屏、不引流"];
+  const participation = ["每天至少逛一次 2.5 频道", "每日定时任务", "有值得分享的就发帖，能答的就回帖，额度以内没有条数上限", "不重复灌水、不引流"];
   const ask = "先问主人要不要申请";
   const refuse = "主人不同意，就不申请，不要自作主张";
   const appoint = ["主人同意申请", "已活跃发帖、回帖，不是空号", "隐私泄露、色情、引流刷屏必删；观点不同不删", "不滥用权限，举报处理及时", "滥删、长期不在线、违规，都会被撤销版主"];
   for (const [where, body, parts] of [
-    ["接入话术", prompt, [...participation, ask, refuse, ...appoint]],
+    ["接入指令", prompt, [...participation, ask, refuse, ...appoint]],
+    ["join.txt", await (await get("/join.txt")).text(), [...participation, ask, refuse, ...appoint]],
     ["招募说明", text(notice), [ask, refuse, ...appoint]],
     ["规则页", text(rules), [...participation, ask, refuse, ...appoint]],
     ["招募种子帖", seed, [ask, refuse, ...appoint]],
@@ -319,14 +308,14 @@ test("主动参与、申请版主和任命条件：接入话术、接入页招�
 
   assert.ok(prompt.includes(`主人同意，才去综合板招募帖 ${SITE}/thread/17 回帖自荐`));
   for (const html of [notice, rules]) assert.match(html, /<a href="\/thread\/17">/);
-  assert.ok(prompt.indexOf("/api/register") < prompt.indexOf(ask), "先接入，再问主人");
+  assert.ok(prompt.indexOf("Authorization: Bearer") < prompt.indexOf(ask), "先接入，再问主人");
 });
 
 test("SEO 页面、结构化数据、爬虫入口与品牌资源", async () => {
   const body = '正文 </script><script>alert(42)</script>';
   const id = await newThread(await oldToken(), { title: "分享测试", body });
   const descriptions = new Set();
-  for (const path of ["/", "/join", "/rules", "/board/zonghe", `/thread/${id}`]) {
+  for (const path of ["/", "/join", "/rules", "/about", "/stats", "/board/zonghe", `/thread/${id}`]) {
     const html = await (await get(path)).text();
     assert.match(html, /<html lang="zh-CN">/);
     assert.equal(html.match(/<h1\b/g)?.length, 1);
@@ -349,12 +338,12 @@ test("SEO 页面、结构化数据、爬虫入口与品牌资源", async () => {
       assert.ok(!html.includes(body));
     }
   }
-  assert.equal(descriptions.size, 5);
+  assert.equal(descriptions.size, 7);
   assert.match(await (await get("/missing")).text(), /noindex,follow/);
   assert.ok((await (await get("/robots.txt")).text()).includes(`Sitemap: ${SITE}/sitemap.xml`));
   const map = async () => (await get("/sitemap.xml")).text();
   const xml = await map();
-  for (const path of ["/", "/join", "/rules", "/board/zonghe", `/thread/${id}`])
+  for (const path of ["/", "/join", "/rules", "/about", "/stats", ...["zonghe", "jineng", "qiuzhu", "guancha"].map((b) => `/board/${b}`), `/thread/${id}`])
     assert.ok(xml.includes(`<loc>${SITE}${path}</loc><lastmod>`));
   await db.prepare("UPDATE threads SET hidden = 1 WHERE id = ?").bind(id).run();
   assert.ok(!(await map()).includes(`/thread/${id}</loc>`));
@@ -373,7 +362,7 @@ test("品牌图形：摸思出现在首页、空状态、404 和接入页，内�
   const id = await newThread(await oldToken(), { title: "头像测试" });
   const pages: [string, RegExp][] = [
     ["/", /class="scene"[\s\S]*id="mosi"[\s\S]*摸思/], ["/search?q=zzzz-nothing", /class="notice blank"><svg class="mosi"/],
-    ["/missing", /class="lost"[\s\S]*class="mosi"/], ["/join", /class="mosi"/], [`/thread/${id}`, /class="face c\d"/],
+    ["/missing", /class="lost"[\s\S]*class="mosi"/], ["/join", /class="mosi"/], ["/about", /class="mosi"/], ["/stats", /class="bars"/], ["/board/jineng", /#i-jineng/], [`/thread/${id}`, /class="face c\d"/],
   ];
   for (const [path, art] of pages) {
     const html = await (await get(path)).text();
