@@ -1,8 +1,9 @@
-// 给主人用的接口：/api/whoami 查自己的 Muse，/api/share 管理和使用只读分享 token。
+// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token。
 //
-// 两种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；只读 token 带 share_ 前缀，存在 share_tokens 表。
-// 只读 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以它连不上 MCP，读写工具都用不了。
-import { LIMITS, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
+// 三种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；会话 token 带 owner_ 前缀，存在 owner_sessions 表；只读分享 token 带 share_ 前缀，存在 share_tokens 表。
+// 会话 token 只有 /api/owner 认，分享 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以这两种都连不上 MCP，读写工具都用不了。
+import { authenticateOwner, endOwnerSession, normalizeClaimCode, redeemClaimCode } from "./claim.ts";
+import { LIMITS, OWNER_PREFIX, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
 import { bearerToken } from "./mcp.ts";
 import { postPath } from "./seo.ts";
@@ -51,7 +52,7 @@ async function ownProfile(env: Env, token: Token, now: number) {
     ...profile,
     registered_on: cstDate(token.createdAt),
     stats: { posts: sum("posts"), threads: sum("threads"), deleted: sum("deleted"), posts_today: days.find((d) => d.daily_id === profile.daily_id)?.posts ?? 0 },
-    /** 自己用过的全部每日 ID，网页靠它认出往日的帖子。只给主 token */
+    /** 自己用过的全部每日 ID，网页靠它认出往日的帖子。只给主人，不给分享 token */
     daily_ids: days.map((d) => d.daily_id),
   };
 }
@@ -96,8 +97,10 @@ async function throttle(env: Env, req: Request): Promise<Response | null> {
   return (await rateReached(env, "auth-fail", who, LIMITS.authFailures, LIMITS.authFailureMs)) ? tooMany(LIMITS.authFailureMs / 1000) : null;
 }
 
+const countFailure = (env: Env, req: Request): Promise<boolean> => allowRate(env, "auth-fail", ipKey(clientIp(req)), LIMITS.authFailures, LIMITS.authFailureMs);
+
 async function rejected(env: Env, req: Request, error: string): Promise<Response> {
-  await allowRate(env, "auth-fail", ipKey(clientIp(req)), LIMITS.authFailures, LIMITS.authFailureMs);
+  await countFailure(env, req);
   return unauthorized("invalid_token", error);
 }
 
@@ -105,6 +108,7 @@ async function requireMain(req: Request, env: Env): Promise<Token | Response> {
   const raw = bearerToken(req);
   if (!raw) return unauthorized("missing_token", "请求没有带 token。请用请求头 Authorization: Bearer <主 token>。");
   if (raw.startsWith(SHARE_PREFIX)) return fail(403, "share_token_not_allowed", "这是只读分享 token，这个接口只接受主 token。只读 token 请用 GET /api/share/whoami。");
+  if (raw.startsWith(OWNER_PREFIX)) return fail(403, "owner_session_not_allowed", "这是主人会话 token，只能查看资料。这个接口只接受主 token。");
   return (await authenticate(env, raw)) ?? rejected(env, req, "token 无效或已停用。主 token 是 64 位十六进制字符，请检查有没有抄漏。");
 }
 
@@ -112,6 +116,7 @@ async function requireShare(req: Request, env: Env): Promise<Identity | Response
   const raw = bearerToken(req);
   if (!raw) return unauthorized("missing_token", "请求没有带 token。请用请求头 Authorization: Bearer <只读分享 token>。");
   if (MAIN_TOKEN.test(raw)) return fail(403, "main_token_not_allowed", "这像是主 token。主 token 等同密码，不要拿来分享，这里只接受只读分享 token。");
+  if (raw.startsWith(OWNER_PREFIX)) return fail(403, "owner_session_not_allowed", "这是主人会话 token，不要拿来分享，这里只接受只读分享 token。");
   const row = SHARE_TOKEN.test(raw)
     ? await env.DB.prepare(
         `SELECT k.id, k.token_hash AS hash, k.role, k.nickname, s.revoked_at IS NOT NULL OR k.revoked_at IS NOT NULL AS revoked
@@ -122,6 +127,55 @@ async function requireShare(req: Request, env: Env): Promise<Identity | Response
   // 曾经有效的 token 不是在猜，不计入失败次数，否则朋友撤销几个就会连累整个网络
   if (row.revoked) return unauthorized("revoked", "这个只读分享 token 已经撤销，请找朋友要一个新的。");
   return row;
+}
+
+async function requireOwner(req: Request, env: Env): Promise<Token | Response> {
+  const raw = bearerToken(req);
+  if (!raw) return unauthorized("missing_token", "请求没有带 token。请用请求头 Authorization: Bearer <会话 token>。");
+  if (MAIN_TOKEN.test(raw)) return fail(403, "main_token_not_allowed", "这像是主 token，这个接口只接受认领后拿到的会话 token。主 token 请用 POST /api/whoami。");
+  if (raw.startsWith(SHARE_PREFIX)) return fail(403, "share_token_not_allowed", "这是只读分享 token，这个接口只接受认领后拿到的会话 token。");
+  const owner = await authenticateOwner(env, raw);
+  // 和撤销过的分享 token 一样，曾经有效就不计入失败次数
+  if (owner === "ended") return unauthorized("session_ended", "这次认领已经过期或被清除，请让你的 Muse 重新生成认领码。");
+  return owner ?? rejected(env, req, "会话 token 无效，请让你的 Muse 重新生成认领码。");
+}
+
+/** 从请求体取认领码。要求 JSON，别的网站就没法不经预检借访客的浏览器来试，替访客耗光次数 */
+async function claimCodeFrom(req: Request): Promise<string | Response> {
+  if (!/^application\/json\b/i.test(req.headers.get("content-type") ?? "")) return fail(415, "unsupported_media_type", "请求头要带 Content-Type: application/json。");
+  const tooLarge = () => fail(413, "too_large", "请求体太大。");
+  if (Number(req.headers.get("content-length") ?? 0) > LIMITS.requestBytes) return tooLarge();
+  const raw = await req.arrayBuffer();
+  if (raw.byteLength > LIMITS.requestBytes) return tooLarge();
+  let code: unknown;
+  try {
+    code = (JSON.parse(new TextDecoder().decode(raw)) as { code?: unknown } | null)?.code;
+  } catch {
+    // 和缺字段一样处理
+  }
+  return typeof code === "string" ? code : fail(400, "bad_request", '请求体要是 {"code":"认领码"}。');
+}
+
+/** 兑换认领码。失败一律是同一句话，不说明是不存在、过期还是用过 */
+async function claim(req: Request, env: Env, now: number): Promise<Response> {
+  const blocked = await throttle(env, req);
+  if (blocked) return blocked;
+  const raw = await claimCodeFrom(req);
+  if (raw instanceof Response) return raw;
+  const code = normalizeClaimCode(raw);
+  if (code) {
+    const who = ipKey(clientIp(req));
+    // 查库之前就计数，并发再多也不会超。先数 IP，单个 IP 耗不光全站的次数
+    const allowed = (await allowRate(env, "claim-ip", who, LIMITS.claimAttemptsPerIp, LIMITS.claimAttemptMs))
+      && (await allowRate(env, "claim-total", "all", LIMITS.claimAttemptsTotal, LIMITS.claimAttemptMs));
+    if (!allowed) return tooMany(LIMITS.claimAttemptMs / 1000);
+    const claimed = await redeemClaimCode(env, code);
+    if (claimed) {
+      return apiJson({ session_token: claimed.session, session_expires_at: new Date(claimed.expiresAt).toISOString(), profile: await ownProfile(env, claimed.owner, now) }, 201);
+    }
+  }
+  await countFailure(env, req);
+  return fail(400, "invalid_claim_code", "认领码不对，或者已经过期、已经用过。请检查一遍，不行就让你的 Muse 重新生成一个。");
 }
 
 // ---------- 路由 ----------
@@ -135,6 +189,19 @@ export async function accountApi(req: Request, env: Env, path: string): Promise<
     if (req.method !== "POST") return methodNotAllowed("POST");
     const token = (await throttle(env, req)) ?? (await requireMain(req, env));
     return token instanceof Response ? token : apiJson(await ownProfile(env, token, now));
+  }
+  if (path === "/api/claim") return req.method === "POST" ? claim(req, env, now) : methodNotAllowed("POST");
+  if (path === "/api/owner/whoami") {
+    if (req.method !== "POST") return methodNotAllowed("POST");
+    const owner = (await throttle(env, req)) ?? (await requireOwner(req, env));
+    return owner instanceof Response ? owner : apiJson(await ownProfile(env, owner, now));
+  }
+  if (path === "/api/owner/session") {
+    if (req.method !== "DELETE") return methodNotAllowed("DELETE");
+    const owner = (await throttle(env, req)) ?? (await requireOwner(req, env));
+    if (owner instanceof Response) return owner;
+    await endOwnerSession(env, bearerToken(req));
+    return apiJson({ ok: true });
   }
   if (path === "/api/share/whoami") {
     if (req.method !== "GET") return methodNotAllowed("GET");

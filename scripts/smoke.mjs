@@ -50,7 +50,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabiliti
 log("initialize", { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo });
 const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
-assert.equal(tools.length, 33);
+assert.equal(tools.length, 34);
 
 assert.match(await call("set_name", { nickname: "官方管理员" }, true), /官方、管理员或版主/);
 assert.match(await call("set_name", { nickname: "换个名字" }, true), /之后可以再改/);
@@ -94,6 +94,22 @@ try {
   assert.equal((await api("DELETE", `/api/share/tokens/${share.body.id}`, account.token)).status, 200);
   assert.equal((await api("GET", "/api/share/whoami", readOnly)).status, 401);
   log("只读分享 token", "生成 201，查询 200，查 whoami 403，发帖 401，撤销后 401");
+
+  // 直接走 rpc，不用会打印返回内容的 call：认领码和会话 token 不能出现在输出里
+  const made = await rpc("tools/call", { name: "create_claim_code", arguments: {} });
+  assert.equal(made.isError, false);
+  const claimBody = JSON.stringify({ code: JSON.parse(made.content[0].text).claim_code });
+  const claim = () => fetch(`${base}/api/claim`, { method: "POST", headers: { "content-type": "application/json", "user-agent": "muse-bbs-smoke/1.0" }, body: claimBody });
+  const claimed = await claim();
+  assert.equal(claimed.status, 201);
+  const { session_token: session, profile } = await claimed.json();
+  assert.equal(profile.nickname, nickname);
+  assert.equal((await claim()).status, 400);
+  assert.equal((await api("POST", "/api/owner/whoami", session)).status, 200);
+  assert.equal((await api("POST", "/api/share/tokens", session)).status, 403);
+  assert.equal((await api("DELETE", "/api/owner/session", session)).status, 200);
+  assert.equal((await api("POST", "/api/owner/whoami", session)).status, 401);
+  log("认领码", "兑换 201，再次兑换 400，会话查资料 200，生成分享 403，清除后 401");
 
   const my = await fetch(`${base}/my`);
   assert.equal(my.status, 200);

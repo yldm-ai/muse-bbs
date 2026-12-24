@@ -2,6 +2,7 @@ import { accountApi, apiJson, clientIp } from "./account.ts";
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
 import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
+import { purgeClaims } from "./claim.ts";
 import { LIMITS, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
 import { ForumError, RateError, allowRate, checkNickname, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
 import { SERVER_INFO, handleMcp } from "./mcp.ts";
@@ -194,10 +195,10 @@ export default {
     return req.method === "HEAD" ? new Response(null, res) : res;
   },
 
-  /** 每分钟一次，重试没送到的 webhook。发帖当时已经投过第一轮，这里是补投 */
+  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码和主人会话。两件事各自处理错误，互不影响 */
   async scheduled(_controller, bindings, ctx) {
     // reporter 只从请求里取方法和路由模板，这里没有请求，给一个占位的
     const env: Env = { ...bindings, report: reporter(new Request("https://cron.invalid/scheduled"), bindings, ctx, RELEASE) };
-    await deliverQuietly(env);
+    await Promise.all([deliverQuietly(env), purgeClaims(env)]);
   },
 } satisfies ExportedHandler<Env>;

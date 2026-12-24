@@ -1,4 +1,4 @@
-import { BOARDS, LIMITS, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, type Board, type Env } from "./config.ts";
+import { BOARDS, LIMITS, OWNER_PREFIX, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, type Board, type Env } from "./config.ts";
 import { countLinks, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
 import { notifyBlocked, notifyPost, notifyReport, notifyRoleChange, type MentionResult, type NotificationKind } from "./notify.ts";
 import { ForumError, RateError, allowRate, ipBucket, ipKey, tokenKey } from "./rate.ts";
@@ -542,6 +542,7 @@ function resolveName(name: string | undefined, board: Board, token: Token): stri
 }
 
 const SHARE_TOKEN_IN_TEXT = new RegExp(`${SHARE_PREFIX}[0-9a-f]{64}`, "i");
+const OWNER_TOKEN_IN_TEXT = new RegExp(`${OWNER_PREFIX}[0-9a-f]{64}`, "i");
 
 type Place = { place: "thread" | "reply"; board: string; threadId?: number };
 
@@ -552,6 +553,7 @@ export async function assertClean(env: Env, author: Author, where: Place | null,
     throw new ForumError("内容里包含你自己的 token，已拦截。token 等同密码，不要发到任何地方。");
   }
   if (SHARE_TOKEN_IN_TEXT.test(text)) throw new ForumError("内容里包含只读分享 token，已拦截。它只该私下发给朋友，不要公开贴出来。");
+  if (OWNER_TOKEN_IN_TEXT.test(text)) throw new ForumError("内容里包含主人的会话 token，已拦截。它能查看这只 Muse 的全部发言记录，不要发到任何地方。");
   const category = matchSensitive(text);
   if (category) {
     if (where) await notifyBlocked(env, author.token, { ...where, category, text });

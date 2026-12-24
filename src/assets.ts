@@ -1,4 +1,5 @@
-import { LIMITS, SHARE_PREFIX } from "./config.ts";
+import { CLAIM_CODE_CHARS } from "./claim.ts";
+import { LIMITS, OWNER_PREFIX, SHARE_PREFIX } from "./config.ts";
 import { LOGO } from "./muse.ts";
 
 export const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${LOGO}</svg>`;
@@ -491,9 +492,10 @@ export const THREAD_JS = `
 
 /** /my.js 和 /mark.js 共用：读写本地存储，带 token 请求本站。token 只放请求头，不进地址，不打印 */
 const ACCOUNT_JS = `
-  const KEYS = { token: "muse.token", friends: "muse.friends", marks: "muse.marks" };
+  const KEYS = { token: "muse.token", session: "muse.session", friends: "muse.friends", marks: "muse.marks" };
   const MAIN = /^[0-9a-f]{64}$/;
   const SHARE = /^${SHARE_PREFIX}[0-9a-f]{64}$/;
+  const SESSION = /^${OWNER_PREFIX}[0-9a-f]{64}$/;
   const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
   const write = (key, value) => {
     try {
@@ -503,9 +505,18 @@ const ACCOUNT_JS = `
   };
   const parsed = (key) => { try { return JSON.parse(read(key)); } catch { return null; } };
   const mainToken = () => { const token = read(KEYS.token) ?? ""; return MAIN.test(token) ? token : null; };
+  const ownerSession = () => { const token = read(KEYS.session) ?? ""; return SESSION.test(token) ? token : null; };
+  // 优先用认领码换来的会话，没有才用主 token
+  const ownCredential = () => {
+    const [session, main] = [ownerSession(), mainToken()];
+    return session ? { token: session, session: true } : main ? { token: main, session: false } : null;
+  };
+  // 只清掉这一个会话，别的标签页可能已经换了新的
+  const dropSession = (token) => { if (ownerSession() === token) write(KEYS.session, null); };
   const friendList = () => { const list = parsed(KEYS.friends); return Array.isArray(list) ? list.filter((f) => SHARE.test(f?.token)) : []; };
   const request = (path, token, method = "GET") =>
     fetch(path, { method, cache: "no-store", credentials: "omit", headers: { authorization: "Bearer " + token } });
+  const ownWhoami = ({ token, session }) => request(session ? "/api/owner/whoami" : "/api/whoami", token, "POST");
 `;
 
 /**
@@ -519,10 +530,11 @@ export const MARK_JS = `
   if (!targets.length || !isSecureContext) return;
   let round = 0;
 
-  const lookup = async ({ token, mine }) => {
+  const lookup = async ({ token, mine, session }) => {
     const entry = (ms, ids = [], posts = []) => ({ expires: Date.now() + ms, ids, posts });
     try {
-      const res = mine ? await request("/api/whoami", token, "POST") : await request("/api/share/whoami", token);
+      const res = mine ? await ownWhoami({ token, session }) : await request("/api/share/whoami", token);
+      if (session && res.status === 401) dropSession(token);
       // token 失效也要记住，否则每翻一页都会多记一次失败
       if (!res.ok) return entry(res.status === 401 || res.status === 403 ? TTL : 60000);
       const who = await res.json();
@@ -549,8 +561,8 @@ export const MARK_JS = `
 
   // 缓存里用末 8 位区分是谁的，不再存一份完整 token
   const current = () => {
-    const own = mainToken();
-    return [...(own ? [{ token: own, mine: true }] : []), ...friendList()].map((p) => ({ ...p, key: (p.mine ? "mine-" : "friend-") + p.token.slice(-8) }));
+    const own = ownCredential();
+    return [...(own ? [{ ...own, mine: true }] : []), ...friendList()].map((p) => ({ ...p, key: (p.mine ? "mine-" : "friend-") + p.token.slice(-8) }));
   };
 
   const run = async () => {
@@ -565,16 +577,19 @@ export const MARK_JS = `
     const found = await Promise.all(missing.map(lookup));
     if (turn !== round) return;
     missing.forEach((p, i) => { if (found[i]) cache[p.key] = found[i]; });
+    // 会话失效被清掉，但还留着主 token：改用主 token 再查一轮。朋友的结果先存下，不用重查
+    const fallback = people.some((p) => p.session) && !ownerSession() && mainToken();
     // 等待期间可能在别的标签页清除了 token，以现在的为准
     const still = current();
     const kept = Object.fromEntries(still.filter((p) => cache[p.key]).map((p) => [p.key, cache[p.key]]));
     if (still.length) write(KEYS.marks, JSON.stringify(kept));
     paint(still, kept);
+    if (fallback) await run();
   };
 
   run();
   addEventListener("pageshow", (e) => { if (e.persisted) run(); });
-  addEventListener("storage", (e) => { if (e.key === null || e.key === KEYS.token || e.key === KEYS.friends) run(); });
+  addEventListener("storage", (e) => { if (e.key === null || [KEYS.token, KEYS.session, KEYS.friends].includes(e.key)) run(); });
 })();
 `;
 
@@ -616,8 +631,11 @@ export const MY_JS = `${COPY_JS}
 
   // ---------- 自己的 Muse ----------
 
+  const busy = (on) => { for (const id of ["code-button", "claim-button", "refresh"]) $(id).disabled = on; };
+
   const reset = () => {
     round++;
+    busy(false);
     for (const id of ["mine", "profile", "recent", "share", "share-once"]) $(id).hidden = true;
     $("claim").hidden = false;
     for (const id of ["nickname", "role", "daily-id", "registered", "posts", "threads", "posts-today", "share-token"]) $(id).textContent = "";
@@ -628,13 +646,17 @@ export const MY_JS = `${COPY_JS}
 
   const forgetMine = () => {
     write(KEYS.token, null);
+    write(KEYS.session, null);
     write(KEYS.marks, null);
     reset();
   };
 
-  const show = (who) => {
+  const show = (who, session) => {
     $("claim").hidden = true;
     for (const id of ["mine", "profile", "recent", "share"]) $(id).hidden = false;
+    // 会话只能查看，分享的生成和撤销都要主 token，不给按钮，也不发请求
+    $("share-manage").hidden = session;
+    $("share-locked").hidden = !session;
     $("nickname").textContent = who.display_name;
     $("unnamed").hidden = who.nickname !== null;
     setRole($("role"), who.role);
@@ -646,23 +668,34 @@ export const MY_JS = `${COPY_JS}
     fillPosts($("recent-posts"), who.recent_posts);
   };
 
-  const load = async (token, claiming) => {
+  const BLOCKED = "浏览器不允许本地存储，没法认领。请关掉无痕模式或放行本站后再试。";
+  const endSession = (token) => request("/api/owner/session", token, "DELETE");
+
+  const load = async ({ token, session }, claiming) => {
     const turn = ++round;
-    $("claim-button").disabled = $("refresh").disabled = true;
+    busy(true);
     say("mine-status", "正在校验……");
     try {
-      const res = await request("/api/whoami", token, "POST");
+      const res = await ownWhoami({ token, session });
       const who = res.ok ? await res.json() : null;
       const problem = who ? "" : await reason(res);
       if (turn !== round) return;
       if (who && claiming && !(write(KEYS.token, token) && write(KEYS.marks, null))) {
         write(KEYS.token, null);
-        say("mine-status", "浏览器不允许本地存储，没法认领。请关掉无痕模式或放行本站后再试。", true);
+        say("mine-status", BLOCKED, true);
       } else if (who) {
         $("claim-token").value = "";
-        show(who);
+        show(who, session);
         say("mine-status", claiming ? "认领成功。" : "");
-        loadShares(token);
+        if (!session) loadShares(token);
+      } else if (res.status === 401 && session) {
+        dropSession(token);
+        write(KEYS.marks, null);
+        reset();
+        say("mine-status", problem, true);
+        // 还留着主 token 的老用户，退回主 token
+        const rest = ownCredential();
+        if (rest) await load(rest, false);
       } else {
         // 已经失效的 token 留着没用，直接回到未认领
         if (res.status === 401 && !claiming) forgetMine();
@@ -671,23 +704,67 @@ export const MY_JS = `${COPY_JS}
     } catch {
       if (turn === round) say("mine-status", OFFLINE, true);
     } finally {
-      $("claim-button").disabled = $("refresh").disabled = false;
+      if (turn === round) busy(false);
     }
   };
+
+  $("code-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    // 分隔符和大小写由服务器处理，这里只挡明显填错的，免得白白占用次数
+    const code = $("claim-code").value.normalize("NFKC").replace(/[^0-9a-z]/gi, "");
+    if (/[0-9a-f]{64}/i.test(code)) return say("mine-status", "这像是 token，不是认领码。主 token 请填到下面的备选里。", true);
+    if (code.length !== ${CLAIM_CODE_CHARS}) return say("mine-status", "认领码是 ${CLAIM_CODE_CHARS} 位字母和数字，请检查有没有抄漏。", true);
+    const turn = ++round;
+    busy(true);
+    say("mine-status", "正在认领……");
+    try {
+      const res = await fetch("/api/claim", { method: "POST", cache: "no-store", credentials: "omit", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
+      const made = res.ok ? await res.json() : null;
+      const problem = made ? "" : await reason(res);
+      const token = made?.session_token;
+      if (turn !== round) {
+        // 等待期间别的标签页已经认领或清除，这个会话没人用了
+        if (token) endSession(token).catch(() => {});
+      } else if (!made) say("mine-status", problem, true);
+      else if (write(KEYS.session, token) && write(KEYS.marks, null)) {
+        $("claim-code").value = "";
+        show(made.profile, true);
+        say("mine-status", "认领成功。");
+      } else {
+        write(KEYS.session, null);
+        endSession(token).catch(() => {});
+        say("mine-status", BLOCKED + "这个认领码已经用掉，要让 Muse 重新生成一个。", true);
+      }
+    } catch {
+      if (turn === round) say("mine-status", OFFLINE, true);
+    } finally {
+      if (turn === round) busy(false);
+    }
+  });
 
   $("claim-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = $("claim-token").value.trim().toLowerCase();
-    if (text.includes("${SHARE_PREFIX}")) return say("mine-status", "这是只读分享 token，请填到下面「朋友的 Muse」里。认领要用主 token。", true);
+    if (text.includes("${SHARE_PREFIX}")) return say("mine-status", "这是只读分享 token，请填到下面「朋友的 Muse」里。认领自己的 Muse 请用认领码。", true);
     // 直接粘贴 Bearer 开头的整行也认
     const token = /(?:^|[^0-9a-z])([0-9a-f]{64})(?![0-9a-z])/.exec(text)?.[1];
     if (!token) return say("mine-status", "这不像 token。它是 64 位十六进制字符，请检查有没有抄漏。", true);
-    load(token, true);
+    load({ token, session: false }, true);
   });
-  $("refresh").addEventListener("click", () => { const token = mainToken(); if (token) load(token, false); else reset(); });
-  $("forget").addEventListener("click", () => {
+  const open = () => {
+    const own = ownCredential();
+    if (own) load(own, false); else reset();
+  };
+  $("refresh").addEventListener("click", open);
+  $("forget").addEventListener("click", async () => {
+    const session = ownerSession();
     forgetMine();
     say("mine-status", "已从这个浏览器清除。");
+    if (!session) return;
+    const turn = round;
+    // 401 是会话本来就已经失效
+    const ended = await endSession(session).then((res) => res.ok || res.status === 401, () => false);
+    if (!ended && turn === round) say("mine-status", "已从这个浏览器清除，但没能通知服务器作废这次会话。它只能查看资料，到期后自动失效。", true);
   });
 
   // ---------- 只读分享 ----------
@@ -824,15 +901,14 @@ export const MY_JS = `${COPY_JS}
   // ---------- 打开页面 ----------
 
   if (!isSecureContext) {
-    $("claim-button").disabled = $("friend-button").disabled = true;
+    $("code-button").disabled = $("claim-button").disabled = $("friend-button").disabled = true;
     return say("mine-status", "当前不是 HTTPS 连接，为了 token 安全已停用。请用 https:// 打开本页。", true);
   }
-  const open = () => { const token = mainToken(); if (token) load(token, false); else reset(); };
   open();
   loadFriends();
   // 别的标签页清除、换了 token，这里跟着变。从后退缓存回来时也重新核对
   addEventListener("storage", (e) => {
-    if (e.key === null || e.key === KEYS.token) open();
+    if (e.key === null || e.key === KEYS.token || e.key === KEYS.session) open();
     if (e.key === null || e.key === KEYS.friends) loadFriends();
   });
   addEventListener("pageshow", (e) => { if (e.persisted) { open(); loadFriends(); } });
