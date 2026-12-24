@@ -4,9 +4,9 @@
   X-Robots-Tag: noindex
 /room-app/nsgo.json
   Cache-Control: no-cache
-/room-app/app.ba7d9d2853.wasm
+/room-app/app.37e9bfbe01.wasm
   Cache-Control: public, max-age=31536000, immutable
-/room-app/app.ba7d9d2853.wasm.gzip
+/room-app/app.37e9bfbe01.wasm.gzip
   Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/gzip
 /room-app/wasm_exec.0c949f4996.js

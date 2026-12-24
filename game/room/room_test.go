@@ -111,26 +111,52 @@ func TestSafePath(t *testing.T) {
 }
 
 func TestSeatAndBubbleClearance(t *testing.T) {
+	check := func(r Room) {
+		t.Helper()
+		hw := r.headWidth() / 2
+		for i := range r.Seats {
+			x, y := r.Seat(i)
+			top := r.headTop(y)
+			base, tail := r.bubbleBase(i)
+			if x < hw || x+hw > r.W || y+11*r.scale() >= r.plaqueY() || r.plaqueY()+44 > r.H {
+				t.Errorf("%s seat %d or plaque does not fit %+v (x=%.1f y=%.1f plaque=%.1f)", r.ID, i, r, x, y, r.plaqueY())
+			}
+			if base < 36 || base+tail > top-1 {
+				t.Errorf("%s seat %d bubble or tail does not fit %+v (base=%.1f tail=%.1f top=%.1f)", r.ID, i, r, base, tail, top)
+			}
+			for j := range r.Seats {
+				_, v := r.Seat(j)
+				if base > r.headTop(v)-2 {
+					t.Errorf("%s bubble %d overlaps seat %d (base=%.1f otherTop=%.1f)", r.ID, i, j, base, r.headTop(v))
+				}
+			}
+		}
+	}
 	for _, id := range boards {
 		for _, box := range []struct {
 			w, h  float32
 			seats int
-		}{{136, 243, 3}, {150, 225, 3}, {178, 225, 3}, {215, 243, 5}, {264, 243, 5}, {280, 225, 3}} {
-			r := measureRoom(id, box.w, box.h, box.seats)
-			for i := range r.Seats {
-				x, y := r.Seat(i)
-				base, tail := r.bubbleBase(i)
-				if x < r.Step/2 || x+r.Step/2 > r.W || y+11*r.scale() >= r.plaqueY() || r.plaqueY()+54 > r.H {
-					t.Errorf("%s seat %d or plaque does not fit %+v", id, i, r)
-				}
-				if base < 42 || base+tail > y-54*r.scale()-1 {
-					t.Errorf("%s seat %d bubble or tail does not fit %+v", id, i, r)
-				}
-				for j := range r.Seats {
-					_, v := r.Seat(j)
-					if base > v-54*r.scale()-2 {
-						t.Errorf("%s bubble %d overlaps seat %d", id, i, j)
-					}
+		}{{136, 204, 3}, {150, 204, 3}, {180, 208, 3}, {215, 212, 5}, {250, 215, 5}, {280, 215, 5}} {
+			check(measureRoom(id, box.w, box.h, box.seats))
+		}
+	}
+	// Verify the actual desktop, tablet, and phone floor plans keep every zone non-overlapping and clear.
+	for _, stage := range []struct {
+		w, h  float32
+		phone bool
+	}{{1060, 600, false}, {850, 600, false}, {600, 600, false}, {378, 1000, true}, {345, 1000, true}} {
+		plan := widePlan
+		capacity := tableSeats(float64(stage.w) / 4)
+		if stage.phone {
+			plan = phonePlan
+			capacity = 3
+		}
+		for i, slot := range plan {
+			check(measureRoomDepth(boards[i], slot.w*stage.w, slot.h*stage.h, capacity, slot.depth))
+			for j := i + 1; j < len(plan); j++ {
+				o := plan[j]
+				if slot.x < o.x+o.w && slot.x+slot.w > o.x && slot.y < o.y+o.h && slot.y+slot.h > o.y {
+					t.Errorf("stage %.0fx%.0f zones %s and %s overlap", stage.w, stage.h, boards[i], boards[j])
 				}
 			}
 		}
