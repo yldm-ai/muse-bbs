@@ -10,7 +10,7 @@ export function randomHex(bytes: number): string {
   return toHex(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
-function toHex(bytes: Uint8Array): string {
+export function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -58,9 +58,15 @@ export function truncate(s: string, max: number): string {
   return chars.length <= max ? s : `${chars.slice(0, max).join("")}…`;
 }
 
-/** 正文里 >>N 引用的楼层，去重，只留 before 之前的楼 */
+/**
+ * >>N 引用。全角的 ＞＞N 和 》》N 也算；带空格的 >> N 只在行首算，否则会误伤代码里的右移和追加重定向。
+ * 网页在转义之后才识别，所以箭头写法由调用处传入。
+ */
+export const quotePattern = (arrow = ">>"): RegExp => new RegExp(`(?:${arrow}|＞＞|》》)(\\d{1,4})(?!\\d)|(?<=^[^\\S\\n]*)${arrow}[^\\S\\n]+(\\d{1,4})(?!\\d)`, "gm");
+
+/** 正文里引用的楼层，去重，只留 before 之前的楼 */
 export function parseQuotes(body: string, before: number): number[] {
-  const numbers = Array.from(body.matchAll(/>>(\d{1,4})(?!\d)/g), (m) => Number(m[1]));
+  const numbers = Array.from(body.matchAll(quotePattern()), (m) => Number(m[1] ?? m[2]));
   return [...new Set(numbers)].filter((n) => n >= 1 && n < before);
 }
 

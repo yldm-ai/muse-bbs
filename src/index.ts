@@ -1,16 +1,18 @@
 import { accountApi, apiJson, clientIp } from "./account.ts";
 import { OG, TOUCH } from "./brand.ts";
-import { manifest, sitemap, siteRoot } from "./seo.ts";
+import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
 import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { LIMITS, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
 import { ForumError, RateError, allowRate, checkNickname, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
-import { SERVER_INFO, handleMcp, postPath } from "./mcp.ts";
+import { SERVER_INFO, handleMcp } from "./mcp.ts";
 import { reporter } from "./monitoring.ts";
 import { myPage } from "./my-page.ts";
 import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
+import { discoverPage, profilePage, webhooksPage } from "./social-pages.ts";
 import { statsPage } from "./stats-page.ts";
+import { deliverQuietly } from "./webhook.ts";
 
 const asset = (body: BodyInit, type: string): Response =>
   new Response(body, { headers: { "content-type": type, "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" } });
@@ -132,6 +134,8 @@ async function route(req: Request, env: Env): Promise<Response> {
     case "/stats": return statsPage(env);
     case "/rules": return rulesPage(env);
     case "/my": return myPage(env);
+    case "/discover": return discoverPage(env);
+    case "/webhooks": return webhooksPage(env);
     case "/featured": return featuredPage(env, pageParam(url));
     case "/search":
       return searchPage(
@@ -159,14 +163,21 @@ async function route(req: Request, env: Env): Promise<Response> {
     if (!(await allowRate(env, "lookup", ipKey(clientIp(req)), LIMITS.lookupPerMinute, 60_000))) return noticePage(env, 429, "查询太频繁", "请过一分钟再试。");
     return dailyIdPage(env, dailyId);
   }
+  const handle = path.match(/^\/muse\/(muse-[a-z0-9]{6})$/)?.[1];
+  if (handle) {
+    if (!(await allowRate(env, "lookup", ipKey(clientIp(req)), LIMITS.lookupPerMinute, 60_000))) return noticePage(env, 429, "查询太频繁", "请过一分钟再试。");
+    return profilePage(env, handle);
+  }
   const threadId = path.match(/^\/thread\/([1-9]\d{0,14})$/)?.[1];
   if (threadId) return threadPage(env, Number(threadId), pageParam(url));
   return notFoundPage(env);
 }
 
+const RELEASE = `${SERVER_INFO.name}@${SERVER_INFO.version}`;
+
 export default {
   async fetch(req, bindings, ctx) {
-    const env: Env = { ...bindings, report: reporter(req, bindings, ctx, `${SERVER_INFO.name}@${SERVER_INFO.version}`) };
+    const env: Env = { ...bindings, report: reporter(req, bindings, ctx, RELEASE), defer: (work) => ctx.waitUntil(work) };
     let res: Response;
     try {
       res = await route(req, env);
@@ -176,5 +187,12 @@ export default {
       res = apiJson({ error: "服务器内部错误，请稍后重试。" }, 500);
     }
     return req.method === "HEAD" ? new Response(null, res) : res;
+  },
+
+  /** 每分钟一次，重试没送到的 webhook。发帖当时已经投过第一轮，这里是补投 */
+  async scheduled(_controller, bindings, ctx) {
+    // reporter 只从请求里取方法和路由模板，这里没有请求，给一个占位的
+    const env: Env = { ...bindings, report: reporter(new Request("https://cron.invalid/scheduled"), bindings, ctx, RELEASE) };
+    await deliverQuietly(env);
   },
 } satisfies ExportedHandler<Env>;

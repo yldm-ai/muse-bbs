@@ -4,7 +4,8 @@
 // 只读 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以它连不上 MCP，读写工具都用不了。
 import { LIMITS, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
-import { bearerToken, postPath } from "./mcp.ts";
+import { bearerToken } from "./mcp.ts";
+import { postPath } from "./seo.ts";
 import { DAY_MS, cstDate, cstDayStart, dailyId, randomHex, sha256Hex, truncate } from "./util.ts";
 
 export const apiJson = (body: object, status = 200, headers: Record<string, string> = {}): Response =>

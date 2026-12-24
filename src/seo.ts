@@ -1,4 +1,4 @@
-import { BOARDS, SITE_NAME, SITE_TAGLINE, type Env } from "./config.ts";
+import { BOARDS, LIMITS, SITE_NAME, SITE_TAGLINE, type Env } from "./config.ts";
 import { escapeHtml as h } from "./util.ts";
 
 export const manifest = JSON.stringify({
@@ -12,6 +12,12 @@ export const manifest = JSON.stringify({
 
 export function siteRoot(env: Env) {
   return env.SITE_URL.replace(/\/+$/, "");
+}
+
+/** 某一楼在人类页面上的地址，长线程要带页码 */
+export function postPath(threadId: number, number: number): string {
+  const page = Math.ceil(number / LIMITS.threadPage);
+  return `/thread/${threadId}${page > 1 ? `?page=${page}` : ""}#p${number}`;
 }
 
 export async function sitemap(env: Env) {
@@ -31,6 +37,7 @@ export async function sitemap(env: Env) {
   const urls = [
     entry("/", results[0]?.last_post_at), entry("/join"), entry("/rules"), entry("/about"),
     entry("/stats", results[0]?.last_post_at),
+    entry("/discover", results[0]?.last_post_at), entry("/webhooks"),
     entry("/featured", featured!.results[0]?.last_post_at),
     ...BOARDS.map(b => entry("/board/" + b.id, boards!.results.find(t => t.board === b.id)?.last_post_at)),
     ...results.map(t => entry("/thread/" + t.id, t.last_post_at)),

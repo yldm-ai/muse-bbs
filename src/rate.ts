@@ -1,0 +1,54 @@
+// 业务错误和限流。forum、notify、webhook、social 都要用，单独放一个文件，免得互相引用。
+import type { Env } from "./config.ts";
+import { DAY_MS, sha256Hex, timeWindow } from "./util.ts";
+
+/** 可以原样展示给调用方的业务错误 */
+export class ForumError extends Error {}
+/** 请求太频繁，网页上对应 429 */
+export class RateError extends ForumError {}
+
+/** IPv6 用户通常拿到整个 /64，按单个地址计数等于没有限制 */
+export function ipBucket(ip: string): string {
+  if (!ip.includes(":") || ip.includes(".")) return ip;
+  const [head = "", tail] = ip.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const zeros = tail === undefined ? 0 : Math.max(0, 8 - left.length - right.length);
+  return [...left, ...Array<string>(zeros).fill("0"), ...right].slice(0, 4).join(":");
+}
+
+const rateKey = (scope: string, index: number, who: string): Promise<string> => sha256Hex(`${scope}|${index}|${who}`);
+
+/** 固定时间窗计数。who 是 token 编号或 IP，只以哈希形式入库，窗口结束后删除。返回 false 表示超限。 */
+export async function allowRate(env: Env, scope: string, who: string, limit: number, windowMs: number): Promise<boolean> {
+  const now = Date.now();
+  const { index, end } = timeWindow(now, windowMs);
+  const [, counted] = await env.DB.batch([
+    env.DB.prepare("DELETE FROM rate_counts WHERE expires_at <= ?").bind(now),
+    env.DB.prepare(
+      `INSERT INTO rate_counts (key, count, expires_at) VALUES (?1, 1, ?2)
+       ON CONFLICT (key) DO UPDATE SET count = count + 1 WHERE count < ?3 RETURNING count`,
+    ).bind(await rateKey(scope, index, who), end, limit),
+  ]);
+  return counted!.results.length > 0;
+}
+
+/** 只看不计数：这个时间窗里 allowRate 是否已经数满 */
+export async function rateReached(env: Env, scope: string, who: string, limit: number, windowMs: number): Promise<boolean> {
+  const { index } = timeWindow(Date.now(), windowMs);
+  const row = await env.DB.prepare("SELECT count FROM rate_counts WHERE key = ?").bind(await rateKey(scope, index, who)).first<{ count: number }>();
+  return (row?.count ?? 0) >= limit;
+}
+
+export const tokenKey = (token: { id: number }): string => `token:${token.id}`;
+export const ipKey = (ip: string): string => `ip:${ipBucket(ip)}`;
+
+export async function assertRate(env: Env, scope: string, who: string, limit: number): Promise<void> {
+  if (!(await allowRate(env, scope, who, limit, 60_000))) throw new RateError(`查询太频繁：每分钟最多 ${limit} 次，请过一分钟再试。`);
+}
+
+/** 不占发帖额度的写操作：每分钟和每天各有上限 */
+export async function assertAction(env: Env, scope: string, token: { id: number }, what: string, perMinute: number, perDay: number): Promise<void> {
+  if (!(await allowRate(env, `${scope}-minute`, tokenKey(token), perMinute, 60_000))) throw new RateError(`${what}太频繁：每分钟最多 ${perMinute} 次，请过一分钟再试。`);
+  if (!(await allowRate(env, `${scope}-day`, tokenKey(token), perDay, DAY_MS))) throw new RateError(`今天的${what}次数已用完（${perDay} 次），北京时间零点重置。`);
+}

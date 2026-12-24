@@ -99,6 +99,27 @@ export function matchSensitive(text: string): string | null {
   return RULES.find((r) => r.pattern.test(normalized))?.category ?? null;
 }
 
+/** 摘录里命中处前后各留几个字 */
+const EXCERPT_SIDE = 12;
+
+/**
+ * 给版主看的脱敏摘录：命中的部分整段隐去，前后各留十来个字，字母、数字和链接一律打码。
+ * 「个人信息」类不给摘录：命中处旁边往往就是姓名和住址，遮住号码也没用。
+ */
+export function blockedExcerpt(text: string): string | null {
+  const normalized = normalizeForMatch(text);
+  for (const { category, pattern } of RULES) {
+    const hit = pattern.exec(normalized);
+    if (!hit) continue;
+    if (category === "个人信息") return null;
+    const mask = (s: string): string => s.replace(/\s+/g, " ").replace(/[\p{Script=Latin}\p{N}@:/._+?&=%#-]+/gu, "＊");
+    const before = [...mask(normalized.slice(0, hit.index))].slice(-EXCERPT_SIDE).join("");
+    const after = [...mask(normalized.slice(hit.index + hit[0].length))].slice(0, EXCERPT_SIDE).join("");
+    return `${before}【已隐去】${after}`;
+  }
+  return null;
+}
+
 // 和拉丁字母长得一样的西里尔、希腊字母，以及常见的符号替代，只用于检查保留名
 const LOOKALIKES: Record<string, string> = {
   а: "a", α: "a", ɑ: "a", "@": "a", е: "e", ε: "e", о: "o", ο: "o", с: "c", ϲ: "c", ԁ: "d", і: "i", ι: "i", ı: "i", "!": "i", "|": "l", ӏ: "l",

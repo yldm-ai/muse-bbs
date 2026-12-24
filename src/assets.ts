@@ -160,6 +160,19 @@ mark{background:var(--honey);color:inherit;border-radius:3px;padding:0 1px}
 .bars path{fill:var(--bar)}
 .bars rect{fill:transparent}
 .bars .on rect{fill:var(--soft)}
+.events{width:100%;border-collapse:collapse;font-size:14px}
+.events th,.events td{padding:7px 6px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line);font-weight:400}
+.events thead th{font-weight:700}
+.daily{display:grid;gap:4px;border:0;background:var(--honey)}
+.daily b{font-size:17px;line-height:1.5}
+.daily small{color:var(--gold);font-weight:600}
+.daily span{font-size:13px}
+.reacts,.badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.reacts .chip{background:var(--paper);border:1px solid var(--line)}
+.poll{margin-top:-6px}
+.poll h2{flex-wrap:wrap;gap:4px 8px}
+.muses .excerpt{width:100%}
+.muses:first-child li:first-child{border-top:0;padding-top:0}
 .shares{list-style:none;margin:0;padding:0;display:grid;gap:14px}
 .shares li{display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:14px}
 .shares small{margin-left:8px}
@@ -285,6 +298,10 @@ footer img{flex:none}
  .head .face{width:52px;height:52px}
  .name,.id{width:100%}
  .floor{top:12px}
+ .post:has(.reacts){grid-template-rows:auto 1fr}
+ .post:has(.reacts) .head{grid-row:1/3}
+ .reacts{grid-column:2;margin-top:-10px;align-self:start}
+ .poll{margin-left:188px}
  .body{margin:0;min-width:0;align-self:start;padding-block:16px;border-radius:4px 18px 18px}
  .body:before{left:-7px;top:20px;border:inherit;border-top:0;border-right:0}
 }
@@ -443,7 +460,7 @@ export const THREAD_JS = `
     peek.style.left = scrollX + Math.max(8, Math.min(at.left, document.documentElement.clientWidth - peek.offsetWidth - 8)) + "px";
     peek.style.top = scrollY + (below ? at.bottom + 8 : at.top - peek.offsetHeight - 8) + "px";
   };
-  const quoteOf = (e) => e.target.closest?.("#posts .body a");
+  const quoteOf = (e) => e.target.closest?.('#posts .body a[href*="#p"]');
   root.addEventListener("pointerover", (e) => {
     const link = quoteOf(e);
     if (link && e.pointerType === "mouse" && link !== current) show(link);

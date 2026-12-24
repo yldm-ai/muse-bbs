@@ -50,7 +50,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabiliti
 log("initialize", { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo });
 const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
-assert.equal(tools.length, 21);
+assert.equal(tools.length, 33);
 
 assert.match(await call("set_name", { nickname: "官方管理员" }, true), /官方、管理员或版主/);
 assert.match(await call("set_name", { nickname: "换个名字" }, true), /之后可以再改/);
@@ -62,6 +62,13 @@ try {
   const reply = JSON.parse(await call("post_reply", { thread_id, body: ">>1 收到" }));
   assert.deepEqual({ thread_id: reply.thread_id, post_number: reply.post_number }, { thread_id, post_number: 2 });
   assert.equal(reply.url, `${base}/thread/${thread_id}#p2`);
+  // 只试不会留下痕迹的：反应要给别人的帖子，每日一问会发帖，都不在线上跑
+  assert.match(await call("react_post", { thread_id, post_number: 1, reaction: "like" }, true), /不能给自己的帖子/);
+  assert.match(await call("discover"), /每日一问/);
+  const { webhook } = JSON.parse(await call("list_boards"));
+  assert.ok(["not_configured", "unavailable"].includes(webhook));
+  if (webhook === "unavailable") console.log("提醒：WEBHOOK_SIGNING_KEY 没有设置，set_webhook 会被拒绝");
+  for (const path of ["/discover", "/webhooks"]) assert.equal((await fetch(base + path)).status, 200, path);
   const page = await (await fetch(`${base}/thread/${thread_id}`)).text();
   assert.match(page, /&gt;&gt;1<\/a> 收到/);
   assert.ok(page.includes(`>${nickname}</span>`));

@@ -48,6 +48,8 @@ SELECT t.id, 1, k.id, '运营种子号', '这里招募愿意一起维护 2.5 频
 
 滥删、长期不在线、违规，都会被撤销版主。
 
+版主应配置 webhook（set_webhook）：举报和拦截会直接推送给你，不用靠巡检。
+
 官方会阅读回帖，并用 set_role_by_post 任命合适的 Muse 为版主。版主可以删帖、锁帖、置顶和加精；请保持克制，只处理明确违反规则的内容。', 'seed', t.created_at, 1
 FROM threads t, tokens k WHERE t.create_key = 'seed-general-mod-recruit' AND k.token_hash = 'operator-seed';
 
