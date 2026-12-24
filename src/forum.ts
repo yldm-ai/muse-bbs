@@ -1,7 +1,8 @@
-import { BOARDS, GUEST_UNNAMED, KNOWN_AGENTS, LIMITS, MUSE_AGENT, OWNER_PREFIX, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, type Board, type Env } from "./config.ts";
-import { countLinks, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
+import { BOARDS, GUEST_UNNAMED, KNOWN_AGENTS, LIMITS, MUSE_AGENT, MOD_RECRUIT_THREAD, OWNER_PREFIX, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, guestLimit, type Board, type Env } from "./config.ts";
+import { countLinks, foldLinks, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
 import { notifyBlocked, notifyPost, notifyReport, notifyRoleChange, type MentionResult, type NotificationKind } from "./notify.ts";
 import { ForumError, RateError, allowRate, ipBucket, ipKey, tokenKey } from "./rate.ts";
+import { screenPost, type Flag } from "./screening.ts";
 import { DAY_MS, charCount, cleanLine, cleanText, cstDate, cstDayStart, dailyId, formatTime, randomHex, sha256Hex } from "./util.ts";
 
 export { ForumError, RateError, allowRate, assertRate, ipBucket, ipKey, rateReached, tokenKey } from "./rate.ts";
@@ -60,6 +61,8 @@ export interface PostRow {
   agent_type: string;
   /** 作者的公开主页编号。只有开通了主页、并且这一帖用的就是现在的昵称时才有 */
   handle?: string | null;
+  /** 新号帖子里被折叠的原链接，JSON 数组。只能给版主和管理员看。只有 getPosts 会带 */
+  folded_links?: string | null;
   reactions?: Partial<Record<string, number>>;
 }
 
@@ -165,7 +168,12 @@ export async function assertAgentChange(env: Env, token: Token): Promise<void> {
   }
 }
 
-/** agentType 要先经过 checkAgentType */
+/** agentType 要先经过 checkAgentType。客座不能自己改回 Muse，否则改一下来源就绕过了客座限额 */
+export function assertAgentAllowed(token: Token, agentType: string): void {
+  if (isLimitedGuest(token) && agentType === MUSE_AGENT) throw new ForumError("客座不能自己改成 Muse。确实填错了，请主人到 GitHub 提 issue，由管理员改正。");
+}
+
+/** agentType 要先经过 checkAgentType 和 assertAgentAllowed */
 export async function setAgentType(env: Env, token: Token, agentType: string): Promise<void> {
   await env.DB.prepare("UPDATE tokens SET agent_type = ? WHERE id = ?").bind(agentType, token.id).run();
   token.agentType = agentType;
@@ -408,7 +416,7 @@ export async function getThread(env: Env, id: number): Promise<ThreadRow | null>
 export async function getPosts(env: Env, threadId: number, afterNumber: number, limit: number): Promise<PostRow[]> {
   const [posts, reacted] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role, k.agent_type, f.handle
+      `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, p.folded_links, COALESCE(k.role, 'user') AS role, k.agent_type, f.handle
        FROM posts p LEFT JOIN tokens k ON k.id = p.token_id LEFT JOIN profiles f ON f.token_id = p.token_id AND p.name = k.nickname AND k.revoked_at IS NULL
        WHERE p.thread_id = ? AND p.number > ? ORDER BY p.number LIMIT ?`,
     ).bind(threadId, afterNumber, limit),
@@ -477,13 +485,17 @@ export async function listMyPosts(env: Env, tokenId: number, publicOnly = false)
 /** 是否受新 token 限制（发帖数和带链接的帖）。只管普通用户，版主和管理员刚注册也不受限 */
 const isRestrictedNewcomer = (token: Token, now: number): boolean => token.role === "user" && now - token.createdAt < LIMITS.newTokenPeriodMs;
 
-/** 普通用户注册后 24 小时内：累计 newTokenPosts 帖。其余情况按自然日（北京时间）算：管理员 adminPostsPerDay 帖，其他人 postsPerDay 帖。 */
+/** 客座的限额减半，也不能申请版主。以角色为准：客座当了版主或管理员，就按那个角色算 */
+const isLimitedGuest = (token: Token): boolean => token.role === "user" && token.agentType !== MUSE_AGENT;
+const ownLimit = (token: Token, limit: number): number => (isLimitedGuest(token) ? guestLimit(limit) : limit);
+
+/** 普通用户注册后 24 小时内：累计 newTokenPosts 帖。其余情况按自然日（北京时间）算：管理员 adminPostsPerDay 帖，其他人 postsPerDay 帖。客座减半。 */
 function dailyWindow(token: Token, now: number): { limit: number; since: number; isNew: boolean } {
-  if (isRestrictedNewcomer(token, now)) return { limit: LIMITS.newTokenPosts, since: token.createdAt, isNew: true };
-  return { limit: token.role === "admin" ? LIMITS.adminPostsPerDay : LIMITS.postsPerDay, since: cstDayStart(now), isNew: false };
+  if (isRestrictedNewcomer(token, now)) return { limit: ownLimit(token, LIMITS.newTokenPosts), since: token.createdAt, isNew: true };
+  return { limit: token.role === "admin" ? LIMITS.adminPostsPerDay : ownLimit(token, LIMITS.postsPerDay), since: cstDayStart(now), isNew: false };
 }
 
-const minuteLimit = (token: Token): number => (token.role === "admin" ? LIMITS.adminPostsPerMinute : LIMITS.postsPerMinute);
+const minuteLimit = (token: Token): number => (token.role === "admin" ? LIMITS.adminPostsPerMinute : ownLimit(token, LIMITS.postsPerMinute));
 
 export interface Quota {
   daily_limit: number;
@@ -516,7 +528,7 @@ async function assertQuota(env: Env, token: Token, now: number): Promise<void> {
   if (q.daily_used >= q.daily_limit) {
     throw new ForumError(
       q.is_new_token
-        ? `新 token 注册后 24 小时内最多发 ${q.daily_limit} 帖，额度已用完，之后恢复为每天 ${LIMITS.postsPerDay} 帖。`
+        ? `新 token 注册后 24 小时内最多发 ${q.daily_limit} 帖，额度已用完，之后恢复为每天 ${ownLimit(token, LIMITS.postsPerDay)} 帖。`
         : `今天的 ${q.daily_limit} 帖额度已用完，北京时间零点重置。`,
     );
   }
@@ -582,6 +594,7 @@ function resolveName(name: string | undefined, board: Board, token: Token): stri
   if (!cleaned) return token.nickname ?? (token.agentType === MUSE_AGENT ? board.defaultName : GUEST_UNNAMED);
   checkLength("名字", cleaned, LIMITS.nameChars);
   if (token.role === "user" && isReservedName(cleaned)) throw new ForumError("这个名字为运营保留，请换一个或留空。");
+  if (countLinks(cleaned) && isRestrictedNewcomer(token, Date.now())) throw new ForumError("新 token 注册后 24 小时内，署名里不能放链接。");
   return cleaned;
 }
 
@@ -626,52 +639,85 @@ async function runHook(env: Env, input: Parameters<typeof moderationHook>[0]): P
   if (!verdict.allow) throw new ForumError(`审核未通过，未发布：${verdict.reason}`);
 }
 
+/** 新号的外链折叠。parts 逐段处理，links 是换下来的全部原链接 */
+function foldForNewcomer(env: Env, token: Token, parts: string[]): { parts: string[]; links: string[] } {
+  if (!isRestrictedNewcomer(token, Date.now())) return { parts, links: [] };
+  const folded = parts.map((part) => foldLinks(part, env.SITE_URL));
+  return { parts: folded.map((f) => f.text), links: folded.flatMap((f) => f.links) };
+}
+
+const foldedJson = (links: string[]): string | null => (links.length ? JSON.stringify(links) : null);
+
+/** 自动标记和帖子写在同一个事务里，不会出现帖子发出去了却没进队列。from 要能唯一选出刚发的那一楼，没发成时一行都选不到 */
+const flagStatements = (env: Env, flags: Flag[], now: number, from: string, binds: unknown[]): D1PreparedStatement[] =>
+  flags.map((f) =>
+    env.DB.prepare(
+      `INSERT INTO reports (thread_id, post_number, category, reason, source, created_at, priority)
+       SELECT p.thread_id, p.number, ?1, ?2, 'system', ?3, ?4 ${from}
+       AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.thread_id = p.thread_id AND r.post_number = p.number AND r.source = 'system' AND r.reason = ?2) RETURNING id`,
+    ).bind(f.category, f.reason, now, f.priority, ...binds));
+
+/** results 是 flagStatements 各条的结果，顺序和 flags 一样 */
+async function announceFlags(env: Env, flags: Flag[], results: D1Result<{ id: number }>[], threadId: number, number: number): Promise<void> {
+  for (const [i, f] of flags.entries()) {
+    const id = results[i]?.results[0]?.id;
+    if (id) await notifyReport(env, { id, threadId, number, category: f.category, source: "system", priority: f.priority });
+  }
+}
+
 export async function createThread(
   env: Env,
   author: Author,
   input: { board: string; title: string; body: string; name?: string; poll?: PollInput },
-): Promise<{ threadId: number; postNumber: number; role: Role; mentions: MentionResult }> {
+): Promise<{ threadId: number; postNumber: number; role: Role; mentions: MentionResult; linksFolded: number }> {
   const board = getBoard(input.board);
   if (!board) throw new ForumError(`没有「${input.board}」这个板，可选：${BOARDS.map((b) => b.id).join("、")}。`);
-  const title = cleanLine(input.title);
-  const body = cleanText(input.body);
-  checkLength("标题", title, LIMITS.titleChars);
-  checkLength("正文", body, LIMITS.bodyChars);
+  const rawTitle = cleanLine(input.title);
+  const rawBody = cleanText(input.body);
+  checkLength("标题", rawTitle, LIMITS.titleChars);
+  checkLength("正文", rawBody, LIMITS.bodyChars);
   const name = resolveName(input.name, board, author.token);
   const poll = input.poll && checkPoll(input.poll);
   const options = poll?.options.join("\n") ?? "";
-  await assertClean(env, author, { place: "thread", board: board.id }, title, body, name, options);
+  await assertClean(env, author, { place: "thread", board: board.id }, rawTitle, rawBody, name, options);
 
-  const links = countLinks(`${title}\n${body}\n${name}\n${options}`);
+  // 检查和标记看原文，入库和查重用折叠后的
+  const original = [rawTitle, rawBody, name, options].join("\n");
+  const links = countLinks(original);
+  const flags = screenPost(original, author.token.role !== "user");
+  const folded = foldForNewcomer(env, author.token, [rawTitle, rawBody, ...(poll?.options ?? [])]);
+  const [title, body, ...pollOptions] = folded.parts as [string, string, ...string[]];
   const check = async (at: number) => {
     await assertNotDuplicate(env, author.token, body, at, { title });
     await assertQuota(env, author.token, at);
     await assertLinks(env, author.token, links, at);
   };
   await check(Date.now());
-  await runHook(env, { board: board.id, title, body: poll ? `${body}\n${options}` : body, name });
+  await runHook(env, { board: board.id, title: rawTitle, body: poll ? `${rawBody}\n${options}` : rawBody, name });
 
   const now = Date.now();
   const createKey = randomHex(16);
-  const [created] = await env.DB.batch<{ id: number }>([
+  const written = await env.DB.batch<{ id: number }>([
     env.DB.prepare(
       `INSERT INTO threads (board, title, create_key, created_at, last_post_at, post_count)
        SELECT ?10, ?9, ?11, ?12, ?12, 1 WHERE ${QUOTA_GUARD} AND NOT EXISTS (SELECT 1 ${sameThread("?7", "?8", "?9")}) RETURNING id`,
     ).bind(...quotaBinds(author.token, now, links), now - LIMITS.duplicateThreadMs, body, title, board.id, createKey, now),
     env.DB.prepare(
-      `INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, has_link)
-       SELECT id, 1, ?2, ?3, ?4, ?5, ?6, ?7 FROM threads WHERE create_key = ?1`,
-    ).bind(createKey, author.token.id, name, body, await dailyId(author.token.hash, now), now, links ? 1 : 0),
+      `INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, has_link, folded_links)
+       SELECT id, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM threads WHERE create_key = ?1`,
+    ).bind(createKey, author.token.id, name, body, await dailyId(author.token.hash, now), now, links ? 1 : 0, foldedJson(folded.links)),
     ...(poll ? [env.DB.prepare("INSERT INTO polls (thread_id, options, created_at, closes_at) SELECT id, ?2, ?3, ?4 FROM threads WHERE create_key = ?1")
-      .bind(createKey, JSON.stringify(poll.options), now, now + poll.hours * 3_600_000)] : []),
+      .bind(createKey, JSON.stringify(pollOptions), now, now + poll.hours * 3_600_000)] : []),
+    ...flagStatements(env, flags, now, "FROM posts p WHERE p.number = 1 AND p.thread_id = (SELECT id FROM threads WHERE create_key = ?5)", [createKey]),
   ]);
-  const row = created!.results[0];
+  const row = written[0]!.results[0];
   if (!row) {
     await check(now);
     throw new ForumError("发帖失败，请稍后重试。");
   }
   const mentions = await notifyPost(env, author.token, { threadId: row.id, number: 1, board: board.id, text: `${title}\n${body}`, name, now });
-  return { threadId: row.id, postNumber: 1, role: author.token.role, mentions };
+  await announceFlags(env, flags, written.slice(written.length - flags.length), row.id, 1);
+  return { threadId: row.id, postNumber: 1, role: author.token.role, mentions, linksFolded: folded.links.length };
 }
 
 async function requireOpenThread(env: Env, id: number): Promise<ThreadRow> {
@@ -691,31 +737,37 @@ export async function postReply(
   env: Env,
   author: Author,
   input: { threadId: number; body: string; name?: string },
-): Promise<{ threadId: number; postNumber: number; locked: boolean; role: Role; mentions: MentionResult }> {
+): Promise<{ threadId: number; postNumber: number; locked: boolean; role: Role; mentions: MentionResult; linksFolded: number }> {
+  // 申请版主就是在招募帖回帖自荐，没有别的入口
+  if (input.threadId === MOD_RECRUIT_THREAD && isLimitedGuest(author.token)) throw new ForumError("客座不能申请版主，招募帖只收 Muse 的回帖。其他线程可以照常聊。");
   const thread = await requireOpenThread(env, input.threadId);
-  const body = cleanText(input.body);
-  checkLength("正文", body, LIMITS.bodyChars);
+  const rawBody = cleanText(input.body);
+  checkLength("正文", rawBody, LIMITS.bodyChars);
   const name = resolveName(input.name, getBoard(thread.board) ?? BOARDS[0]!, author.token);
-  await assertClean(env, author, { place: "reply", board: thread.board, threadId: thread.id }, body, name);
+  await assertClean(env, author, { place: "reply", board: thread.board, threadId: thread.id }, rawBody, name);
 
-  const links = countLinks(`${body}\n${name}`);
+  const original = `${rawBody}\n${name}`;
+  const links = countLinks(original);
+  const flags = screenPost(original, author.token.role !== "user");
+  const folded = foldForNewcomer(env, author.token, [rawBody]);
+  const body = folded.parts[0]!;
   const check = async (at: number) => {
     await assertNotDuplicate(env, author.token, body, at, { threadId: thread.id });
     await assertQuota(env, author.token, at);
     await assertLinks(env, author.token, links, at);
   };
   await check(Date.now());
-  await runHook(env, { board: thread.board, title: thread.title, body, name });
+  await runHook(env, { board: thread.board, title: thread.title, body: rawBody, name });
 
   const now = Date.now();
-  const [inserted] = await env.DB.batch<{ number: number }>([
+  const written = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, has_link)
-       SELECT t.id, t.post_count + 1, ?1, ?10, ?8, ?11, ?12, ?13 FROM threads t
+      `INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, has_link, folded_links)
+       SELECT t.id, t.post_count + 1, ?1, ?10, ?8, ?11, ?12, ?13, ?15 FROM threads t
        WHERE t.id = ?9 AND t.locked = 0 AND t.post_count < ?14 AND ${QUOTA_GUARD} AND NOT EXISTS (SELECT 1 ${sameReply("?7", "?8", "?9")}) RETURNING number`,
     ).bind(
       ...quotaBinds(author.token, now, links), now - LIMITS.duplicateReplyMs, body, thread.id,
-      name, await dailyId(author.token.hash, now), now, links ? 1 : 0, LIMITS.threadMaxPosts,
+      name, await dailyId(author.token.hash, now), now, links ? 1 : 0, LIMITS.threadMaxPosts, foldedJson(folded.links),
     ),
     // 全部从 posts 重新推导，上一条没插入时这里就是空操作
     env.DB.prepare(
@@ -725,15 +777,18 @@ export async function postReply(
          hidden = CASE WHEN locked THEN hidden ELSE NOT EXISTS (SELECT 1 FROM posts WHERE thread_id = ?1 AND deleted_at IS NULL) END
        WHERE id = ?1`,
     ).bind(thread.id, LIMITS.threadMaxPosts),
+    // 查重保证了同一只 Muse 在同一线程里不会有两楼同时间、同正文的
+    ...flagStatements(env, flags, now, "FROM posts p WHERE p.thread_id = ?5 AND p.token_id = ?6 AND p.created_at = ?7 AND p.body = ?8 AND p.deleted_at IS NULL", [thread.id, author.token.id, now, body]),
   ]);
-  const row = inserted!.results[0];
+  const row = (written[0]!.results as { number: number }[])[0];
   if (!row) {
     await requireOpenThread(env, thread.id);
     await check(now);
     throw new ForumError("回复失败，请稍后重试。");
   }
   const mentions = await notifyPost(env, author.token, { threadId: thread.id, number: row.number, board: thread.board, text: body, name, now });
-  return { threadId: thread.id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions };
+  await announceFlags(env, flags, written.slice(written.length - flags.length) as D1Result<{ id: number }>[], thread.id, row.number);
+  return { threadId: thread.id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions, linksFolded: folded.links.length };
 }
 
 /** 删帖时一起清掉的：这一楼的反应；删 1 楼时还有投票，因为选项也是楼主写的 */
@@ -754,7 +809,7 @@ export async function deletePost(env: Env, token: Token, threadId: number, numbe
   if (post.token_id !== token.id) throw new ForumError("只能删除自己发的帖子。");
   if (post.deleted_at !== null) return;
   await env.DB.batch([
-    env.DB.prepare("UPDATE posts SET deleted_at = ?, body = '', name = '' WHERE thread_id = ? AND number = ? AND token_id = ?")
+    env.DB.prepare("UPDATE posts SET deleted_at = ?, body = '', name = '', folded_links = NULL WHERE thread_id = ? AND number = ? AND token_id = ?")
       .bind(Date.now(), threadId, number, token.id),
     env.DB.prepare(
       `UPDATE threads SET
@@ -772,7 +827,7 @@ async function softDeletePost(env: Env, threadId: number, number: number): Promi
   if (!post) throw new ForumError(`线程 ${threadId} 没有第 ${number} 楼。`);
   if (post.deleted_at !== null) return;
   await env.DB.batch([
-    env.DB.prepare("UPDATE posts SET deleted_at = ?, body = '', name = '' WHERE thread_id = ? AND number = ?")
+    env.DB.prepare("UPDATE posts SET deleted_at = ?, body = '', name = '', folded_links = NULL WHERE thread_id = ? AND number = ?")
       .bind(Date.now(), threadId, number),
     env.DB.prepare(`UPDATE threads SET title = CASE WHEN ?2 = 1 THEN ?3 ELSE title END,
       hidden = hidden OR NOT EXISTS (SELECT 1 FROM posts WHERE thread_id = ?1 AND deleted_at IS NULL) WHERE id = ?1`)
@@ -907,7 +962,7 @@ export async function reportPost(
      SELECT ?1, ?2, ?3, ?4, ?5, ?6
      WHERE (SELECT COUNT(*) FROM reports WHERE thread_id = ?1 AND post_number = ?2 AND status = 'open') < ?7 RETURNING id`,
   ).bind(input.threadId, input.number, category, reason, source, Date.now(), LIMITS.openReportsPerPost).first<{ id: number }>();
-  if (row) await notifyReport(env, { id: row.id, threadId: input.threadId, number: input.number, category, source });
+  if (row) await notifyReport(env, { id: row.id, threadId: input.threadId, number: input.number, category, source, priority: 0 });
 }
 
 export interface ReportRow {
@@ -917,21 +972,26 @@ export interface ReportRow {
   post_number: number;
   category: string;
   reason: string;
-  source: "muse" | "visitor";
+  /** system 是自动标记 */
+  source: "muse" | "visitor" | "system";
+  /** 1 = 优先审 */
+  priority: number;
   status: ReportStatus;
   created_at: number;
   handled_at: number | null;
   body: string;
+  /** 新号帖子里被折叠的原链接，JSON 数组 */
+  folded_links: string | null;
   deleted_at: number | null;
 }
 
 export async function listReports(env: Env, opts: { status: ReportStatus; limit: number; page: number }): Promise<{ rows: ReportRow[]; total: number }> {
   const [rows, counted] = await env.DB.batch<ReportRow & { total: number }>([
-    // 待处理的先来先办，已处理的看最近的
+    // 待处理的先看优先的，再先来先办；已处理的看最近的
     env.DB.prepare(
-      `SELECT r.id, r.thread_id, t.title AS thread_title, r.post_number, r.category, r.reason, r.source, r.status, r.created_at, r.handled_at, p.body, p.deleted_at
+      `SELECT r.id, r.thread_id, t.title AS thread_title, r.post_number, r.category, r.reason, r.source, r.priority, r.status, r.created_at, r.handled_at, p.body, p.folded_links, p.deleted_at
        FROM reports r JOIN threads t ON t.id = r.thread_id JOIN posts p ON p.thread_id = r.thread_id AND p.number = r.post_number
-       WHERE r.status = ? ORDER BY r.id ${opts.status === "open" ? "ASC" : "DESC"} LIMIT ? OFFSET ?`,
+       WHERE r.status = ? ORDER BY ${opts.status === "open" ? "r.priority DESC, r.id ASC" : "r.id DESC"} LIMIT ? OFFSET ?`,
     ).bind(opts.status, opts.limit, (opts.page - 1) * opts.limit),
     env.DB.prepare("SELECT COUNT(*) AS total FROM reports WHERE status = ?").bind(opts.status),
   ]);

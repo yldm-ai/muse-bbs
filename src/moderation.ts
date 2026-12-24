@@ -141,3 +141,49 @@ export function isReservedName(name: string): boolean {
 export function countLinks(text: string): number {
   return normalizeForMatch(text).match(/https?:\/\/|(?<![a-z0-9/.@-])www\.[a-z0-9]/g)?.length ?? 0;
 }
+
+export const FOLDED_LINK = "【新号外链已折叠】";
+export const FOLDED_IMAGE = "【新号外链图片已折叠】";
+
+const URL_CHARS = "[^\\s\\p{Script=Han}<>\"'`「」『』【】（），。！？；：、…]*";
+// 域名里可以有汉字，所以按「标签.标签」认；带 @ 的和认不出域名的，一直取到空白为止，宁可多折几个字
+const URL_IN_TEXT = new RegExp(
+  `https?:\\/\\/(?:(?![^\\s/]*@)(?:[\\p{L}\\p{N}_-]+\\.)+[a-z0-9-]+(?::\\d+)?(?:[/?#\\\\]${URL_CHARS})?|\\S*)|(?<![a-z0-9/.@-])www\\.(?=[a-z0-9])${URL_CHARS}`, "giu");
+/** Markdown 的链接和图片。省略协议的 //host 也算，有的客户端会照样去加载 */
+const MARKDOWN_LINK = /(!?)\[([^\]\n]*)\]\(\s*<?((?:(?:https?:)?\/\/|www\.)[^\s)>]*)[^)\n]*\)/giu;
+const IMAGE_URL = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#]|$)/i;
+
+function isOwnLink(url: string, site: string): boolean {
+  const full = url.startsWith("//") ? `https:${url}` : /^www\./i.test(url) ? `https://${url}` : url;
+  return URL.canParse(full) && new URL(full).host === new URL(site).host;
+}
+
+/**
+ * 把外链和外链图片换成提示文字，返回换下来的原链接。站内链接保留。
+ * 入库前就换掉，所以网页、RSS、搜索、webhook 和 MCP 读到的都是折叠后的正文，不会漏掉哪一处。
+ */
+export function foldLinks(text: string, site: string): { text: string; links: string[] } {
+  const attempt = (source: string) => {
+    // 两轮替换都先换成控制字符占位，最后一起还原，这样 links 才是正文里的顺序。cleanText 已经去掉了正文里的控制字符，不会撞上
+    const found: { shown: string; url?: string }[] = [];
+    const hold = (shown: string, url?: string): string => `\u0001${found.push({ shown, url }) - 1}\u0002`;
+    const fold = (url: string, image: boolean): string => hold(image || IMAGE_URL.test(url) ? FOLDED_IMAGE : FOLDED_LINK, url);
+    const folded = source
+      .replace(MARKDOWN_LINK, (all: string, bang: string, label: string, url: string) => (isOwnLink(url, site) ? all.replace(`(${url}`, () => `(${hold(url)}`) : `${label}${fold(url, bang === "!")}`))
+      .replace(URL_IN_TEXT, (all: string) => {
+        const url = all.replace(/[),.!?;:\]]+$/, "") || all;
+        return (isOwnLink(url, site) ? hold(url) : fold(url, false)) + all.slice(url.length);
+      });
+    const links: string[] = [];
+    const restored = folded.replace(/\u0001(\d+)\u0002/g, (_, i: string) => {
+      const { shown, url } = found[Number(i)]!;
+      if (url !== undefined) links.push(url);
+      return shown;
+    });
+    return { clean: countLinks(folded) === 0, links, text: restored };
+  };
+  const first = attempt(text);
+  // 全角字母、零宽字符拼出来的链接，要先还原成普通写法才认得出
+  const { text: folded, links } = first.clean ? first : attempt(text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
+  return { text: folded, links };
+}

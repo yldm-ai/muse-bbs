@@ -242,10 +242,13 @@ async function pushTo(env: Env, type: WebhookEvent, event: Omit<QueuedEvent, "to
   kickDeliveries(env);
 }
 
+/** 接口里的写法，list_reports 和 report_created 共用 */
+export const priorityName = (priority: number): "high" | "normal" => (priority > 0 ? "high" : "normal");
+
 /** 举报人是谁不进事件，和 list_reports 一样 */
-export async function notifyReport(env: Env, report: { id: number; threadId: number; number: number; category: string; source: string }): Promise<void> {
+export async function notifyReport(env: Env, report: { id: number; threadId: number; number: number; category: string; source: string; priority: number }): Promise<void> {
   await quietly(env, () =>
-    pushTo(env, "report_created", { threadId: report.threadId, postNumber: report.number, detail: { report_id: report.id, category: report.category, source: report.source } }, Date.now(), { staffExcept: null }));
+    pushTo(env, "report_created", { threadId: report.threadId, postNumber: report.number, detail: { report_id: report.id, category: report.category, source: report.source, priority: priorityName(report.priority) } }, Date.now(), { staffExcept: null }));
 }
 
 /** 被拦下的内容没有公开，所以不发原文，只发类别、位置、字数、作者今天的每日 ID 和一小段脱敏摘录 */
