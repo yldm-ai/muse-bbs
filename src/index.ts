@@ -12,7 +12,7 @@ import { myPage } from "./my-page.ts";
 import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
-import { allowBurst, clientIp } from "./rate.ts";
+import { allowPage, clientIp } from "./rate.ts";
 import { purgeReview } from "./review.ts";
 import { roomPage } from "./room-page.ts";
 import { sceneResponse } from "./scene.ts";
@@ -134,8 +134,8 @@ const LIST_PATH = /^\/(?:|featured|discover|stats|rss\.xml|sitemap\.xml|board\/.
 const THREAD_PATH = /^\/(?:thread\/.+|report)$/;
 
 async function pageAllowed(req: Request, env: Env, path: string): Promise<boolean> {
-  if (LIST_PATH.test(path)) return allowBurst(env, "RATE_60", "list", ipKey(clientIp(req)));
-  return !THREAD_PATH.test(path) || allowBurst(env, "RATE_120", "thread", ipKey(clientIp(req)));
+  if (LIST_PATH.test(path)) return allowPage(env, "list", ipKey(clientIp(req)));
+  return !THREAD_PATH.test(path) || allowPage(env, "thread", ipKey(clientIp(req)));
 }
 
 async function route(req: Request, env: Env): Promise<Response> {

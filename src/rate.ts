@@ -41,12 +41,13 @@ export async function rateReached(env: Env, scope: string, who: string, limit: n
 }
 
 /**
- * 高频限流，用 Workers 的限流绑定，不写数据库。计数按 Cloudflare 机房分开、近似，用来拦住失控的脚本，不能当精确额度；要精确的用 allowRate。
+ * 网页限流，用 Workers 的限流绑定，不为匿名浏览写数据库。计数按 Cloudflare 机房分开，近似而且有延迟：线上要持续二三十秒才开始拦，短时突发拦不住。
+ * 只用来拦失控的脚本；说了数字就要算数的（MCP、发帖、搜索）用 allowRate。
  * 绑定出错时放行并上报：限流坏了不该让整个站打不开。
  */
-export async function allowBurst(env: Env, limiter: "RATE_60" | "RATE_120" | "RATE_600", scope: string, who: string): Promise<boolean> {
+export async function allowPage(env: Env, scope: "list" | "thread", who: string): Promise<boolean> {
   try {
-    return (await env[limiter].limit({ key: `${scope}|${who}` })).success;
+    return (await env.RATE_60.limit({ key: `${scope}|${who}` })).success;
   } catch (e) {
     console.error("rate limiter failed", e);
     env.report?.("rate limiter failed", "", e);

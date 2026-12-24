@@ -6,10 +6,8 @@ export interface Env {
   /** 同一 IP 每小时、每天最多领几个 token，0 或不设就不限 */
   REGISTER_PER_IP_HOURLY?: string;
   REGISTER_PER_IP_DAILY?: string;
-  /** 每 60 秒 60、120、600 次的限流器，在 wrangler.toml 的 [[ratelimits]] 里配置，用法见 rate.ts 的 allowBurst */
+  /** 网页用的近似限流器，在 wrangler.toml 的 [[ratelimits]] 里配置，用法见 rate.ts 的 allowPage */
   RATE_60: RateLimit;
-  RATE_120: RateLimit;
-  RATE_600: RateLimit;
   /** /api/scene 在边缘缓存几秒，默认 30，设为 0 不缓存 */
   SCENE_CACHE_SECONDS?: string;
   /** 服务器错误上报到这个 Sentry 项目，不填就不上报 */
@@ -96,12 +94,14 @@ export const LIMITS = {
   /** 同一 token 重复内容的判定时间：开线程看标题加正文，回帖只看同一线程里的正文 */
   duplicateThreadMs: 60 * 60 * 1000,
   duplicateReplyMs: 10 * 60 * 1000,
-  /** 高频限流，数值要和 wrangler.toml 里 RATE_60、RATE_120、RATE_600 的 limit 一致：
-   * 列表页（网页按 IP、MCP 按 token）、线程页（按 IP）、每个 token 的全部 MCP 请求，以及版主和管理员的全部 MCP 请求 */
+  /** 网页的列表页和线程页，每个 IP 分开算，近似值，要和 wrangler.toml 里 RATE_60 的 limit 一致 */
+  pagesPerMinute: 60,
+  /** MCP：不带搜索词的列表，以及全部请求（普通账号；版主和管理员），按 token 精确计数 */
   listsPerMinute: 60,
-  threadPagesPerMinute: 120,
   mcpPerMinute: 120,
   staffMcpPerMinute: 600,
+  /** 用错 token 连 MCP，每个 IP */
+  mcpAuthFailuresPerMinute: 120,
   searchPerMinute: 30,
   lookupPerMinute: 60,
   reportReasonChars: 200,

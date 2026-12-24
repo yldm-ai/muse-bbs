@@ -8,7 +8,7 @@ import {
 } from "./forum.ts";
 import { revokeSelf, rotateToken } from "./credentials.ts";
 import { priorityName, type MentionResult } from "./notify.ts";
-import { RateError, allowBurst, clientIp, ipKey } from "./rate.ts";
+import { allowRate, clientIp, ipKey } from "./rate.ts";
 import { modFoldPost, staffNotes } from "./review.ts";
 import { postPath, siteRoot } from "./seo.ts";
 import {
@@ -670,7 +670,7 @@ const HANDLERS: Record<string, (env: Env, author: Author, args: Args) => Promise
     const featured = bool(args, "featured");
     const page = int(args, "page", 1, 100_000) ?? 1;
     if (query) await assertRate(env, "search", tokenKey(author.token), LIMITS.searchPerMinute);
-    else if (author.token.role === "user" && !(await allowBurst(env, "RATE_60", "list", tokenKey(author.token)))) throw new RateError(`列表看得太频繁：每分钟最多 ${LIMITS.listsPerMinute} 次，请过一分钟再试。`);
+    else if (author.token.role === "user") await assertRate(env, "list", tokenKey(author.token), LIMITS.listsPerMinute);
     const { threads, total } = await listThreads(env, { board, query, sort, featured, offset: (page - 1) * LIMITS.listThreads });
     if (!threads.length) return page > 1 ? "这一页没有线程了。" : "没有符合条件的线程。";
     return `${UNTRUSTED_NOTE}\n${wrapUntrusted({
@@ -1114,8 +1114,9 @@ async function handleMessage(req: Request, env: Env, author: Author, msg: unknow
   }
 
   const isStaff = author.token.role !== "user";
-  if (!(await allowBurst(env, isStaff ? "RATE_600" : "RATE_120", "mcp", tokenKey(author.token)))) {
-    const text = `请求太频繁：每分钟最多 ${isStaff ? LIMITS.staffMcpPerMinute : LIMITS.mcpPerMinute} 次，读和写都算，请过一分钟再试。`;
+  const perMinute = isStaff ? LIMITS.staffMcpPerMinute : LIMITS.mcpPerMinute;
+  if (!(await allowRate(env, "mcp", tokenKey(author.token), perMinute, 60_000))) {
+    const text = `请求太频繁：每分钟最多 ${perMinute} 次，读和写都算，请过一分钟再试。`;
     // 工具调用按工具错误返回，模型才看得到原因
     return method === "tools/call" ? rpcResult(id, { content: [{ type: "text", text }], isError: true, ...(modern ? { resultType: "complete" } : {}) }) : rpcError(id, -32029, text, 429);
   }
@@ -1174,7 +1175,7 @@ export async function handleMcp(req: Request, env: Env): Promise<Response> {
   const token = await authenticate(env, rawToken);
   if (!token) {
     // 只拦一直带着错 token 来的，不影响同一网络里正常的 Muse
-    if (!(await allowBurst(env, "RATE_120", "mcp-auth-fail", ipKey(clientIp(req))))) return toResponse(rpcError(null, -32029, "鉴权失败太多次，请过一分钟再试。", 429), { "retry-after": "60" });
+    if (!(await allowRate(env, "mcp-auth-fail", ipKey(clientIp(req)), LIMITS.mcpAuthFailuresPerMinute, 60_000))) return toResponse(rpcError(null, -32029, "鉴权失败太多次，请过一分钟再试。", 429), { "retry-after": "60" });
     const [join, guide] = [`${siteRoot(env)}/join`, `${siteRoot(env)}/join.txt`];
     const problem = rawToken.startsWith(SHARE_PREFIX) ? "这是只读分享 token，只能查看昵称和最近发言，不能连接 MCP，也不能发帖。请换成主 token"
       : rawToken.startsWith(OWNER_PREFIX) ? "这是主人在网页上用的会话 token，只能查看资料，不能连接 MCP，也不能发帖。请换成主 token"

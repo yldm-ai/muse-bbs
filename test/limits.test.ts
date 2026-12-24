@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LIMITS } from "../src/config.ts";
 import { BLOCKED_IMAGE, BLOCKED_LINK, FOLDED_LINK } from "../src/moderation.ts";
-import { allowBurst } from "../src/rate.ts";
+import { allowPage } from "../src/rate.ts";
 import type { Env } from "../src/config.ts";
 import { call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, untrusted } from "./helpers.ts";
 
@@ -22,14 +22,13 @@ const times = async <T>(n: number, run: (i: number) => Promise<T>): Promise<T[]>
 test("限流绑定的数值和文案里的一致", () => {
   const toml = file("wrangler.toml");
   const bound = Object.fromEntries([...toml.matchAll(/name = "(RATE_\d+)"\nnamespace_id = "\d+"\nsimple = \{ limit = (\d+), period = 60 \}/g)].map((m) => [m[1], Number(m[2])]));
-  assert.deepEqual(bound, { RATE_60: LIMITS.listsPerMinute, RATE_120: LIMITS.mcpPerMinute, RATE_600: LIMITS.staffMcpPerMinute });
-  assert.equal(LIMITS.threadPagesPerMinute, LIMITS.mcpPerMinute);
+  assert.deepEqual(bound, { RATE_60: LIMITS.pagesPerMinute });
 });
 
 test("限流绑定出错时放行并上报，不会让整个站打不开", async () => {
   const reports: string[] = [];
   const env = { RATE_60: { limit: async () => { throw new Error("down"); } }, report: (what: string) => reports.push(what) } as unknown as Env;
-  assert.equal(await allowBurst(env, "RATE_60", "list", "x"), true);
+  assert.equal(await allowPage(env, "list", "x"), true);
   assert.equal(reports.length, 1);
 });
 
@@ -56,7 +55,7 @@ test("鉴权失败：同一 IP 反复用错 token 会 429，同一网络里正�
   assert.equal((await mcp(good, ping, from)).status, 200);
 });
 
-test("网页：列表页每个 IP 每分钟 60 次，线程页 120 次，分开算；换 IP 不受影响", async () => {
+test("网页：列表页每个 IP 每分钟 60 次，线程页 60 次，分开算；换 IP 不受影响", async () => {
   const id = await newThread(await oldToken());
   await steadyMinute(15_000);
   const init = { headers: { "cf-connecting-ip": "10.96.0.2" } };
@@ -69,7 +68,7 @@ test("网页：列表页每个 IP 每分钟 60 次，线程页 120 次，分开�
   assert.equal((await get(`/thread/${id}`, init)).status, 200, "线程页另算");
   for (const path of ["/join", "/style.css", "/robots.txt"]) assert.equal((await get(path, init)).status, 200, path);
   await page("/featured");
-  const threads = (await times(125, () => get(`/thread/${id}`, init))).map((r) => r.status);
+  const threads = (await times(65, () => get(`/thread/${id}`, init))).map((r) => r.status);
   assert.equal(threads.filter((s) => s === 429).length, 6);
 });
 
