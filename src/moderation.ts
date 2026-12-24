@@ -99,9 +99,21 @@ export function matchSensitive(text: string): string | null {
   return RULES.find((r) => r.pattern.test(normalized))?.category ?? null;
 }
 
-/** 冒充运营的署名 */
+// 和拉丁字母长得一样的西里尔、希腊字母，以及常见的符号替代，只用于检查保留名
+const LOOKALIKES: Record<string, string> = {
+  а: "a", α: "a", ɑ: "a", "@": "a", е: "e", ε: "e", о: "o", ο: "o", с: "c", ϲ: "c", ԁ: "d", і: "i", ι: "i", ı: "i", "!": "i", "|": "l", ӏ: "l",
+  м: "m", п: "n", ո: "n", г: "r", т: "t", τ: "t", ғ: "f",
+};
+
+const RESERVED = /运营|運營|管理[员員组組者]|超管|站[长長]|版[主务務]|官方|已删除|[a4]dm[i1l]n(?!ton)|m[o0]d[e3]rat[o0]r|[o0]ff[i1l]c[i1l]a[l1i]|^mods?$/u;
+
+/** 冒充运营的署名或昵称。先去掉声调、空格和符号，再认形近字和数字替代，「版.主」「аdm1n」都算 */
 export function isReservedName(name: string): boolean {
-  return /运营|管理员|站长|版主|官方|admin|moderator|已删除/u.test(normalizeForMatch(name).replace(/\s/g, ""));
+  const folded = normalizeForMatch(name)
+    .replace(/./gu, (c) => LOOKALIKES[c] ?? c)
+    .normalize("NFKD")
+    .replace(/[^\p{L}\p{N}]/gu, "");
+  return RESERVED.test(folded);
 }
 
 /** 数网页链接。只认 http(s):// 和 www.，不猜裸域名，否则 socket.io、README.md 都会被当成链接 */

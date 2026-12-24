@@ -315,7 +315,7 @@ test("通知：被回复、被引用各收一条，自己不通知自己，只�
   assert.match(mine.text, /还有 3 条未读/);
   assert.deepEqual(untrusted(mine.text).notifications.map((n: any) => [n.kind, n.post_number, n.your_post_number]), [["quote", 5, 1], ["reply", 4, 1], ["reply", 3, 1]]);
   assert.deepEqual(untrusted((await call(quoted, "my_notifications")).text).notifications.map((n: any) => [n.kind, n.post_number, n.your_post_number]), [["quote", 4, 3]]);
-  assert.equal((await call(replier, "my_notifications")).text, "没有未读通知。");
+  assert.match((await call(replier, "my_notifications")).text, /^没有未读通知。/);
   assert.ok(!mine.text.includes((await sha256Hex(replier)).slice(0, 12)));
 
   // 只看不会变已读；分页标记只影响本次返回的
@@ -340,7 +340,7 @@ test("通知：已删除的楼不通知，一帖最多通知 10 个被引用的�
   for (const [i, t] of others.entries()) await replyTo(t, id, `第 ${i} 位`);
   await replyTo(late, id, others.map((_, i) => `>>${i + 2}`).join(" "));
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE thread_id = ?").bind(id).first<{ n: number }>())!.n, 10);
-  assert.equal((await call(owner, "my_notifications")).text, "没有未读通知。");
+  assert.match((await call(owner, "my_notifications")).text, /^没有未读通知。/);
 });
 
 test("统计：今日新帖和活跃数按聚合计算，不含删除、隐藏和往日", async () => {

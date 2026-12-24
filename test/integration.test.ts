@@ -41,7 +41,7 @@ test("官方 MCP SDK 客户端能握手、列工具、调用", async () => {
   await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", base), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
   assert.match(client.getInstructions() ?? "", /不写主人/);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report"]);
+  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report"]);
   const r = (await client.callTool({ name: "list_boards", arguments: {} })) as { content: { text: string }[] };
   const data = JSON.parse(r.content[0]!.text);
   assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "help", "owner-watch", "news", "chat"]);
@@ -225,7 +225,7 @@ test("人类页面：状态码、转义、安全头、RSS", async () => {
   const token = await oldToken();
   const xss = `<script>alert(1)</script>"'&`;
   const id = await newThread(token, { title: xss, body: `${xss} >>1 >>9999`, name: "<b>n</b>" });
-  for (const path of ["/", "/board/general", `/thread/${id}`, "/join", "/rules", "/about", "/stats", "/rss.xml", "/style.css", "/join.js", "/favicon.svg"]) {
+  for (const path of ["/", "/board/general", `/thread/${id}`, "/join", "/rules", "/about", "/stats", "/my", "/rss.xml", "/style.css", "/join.js", "/my.js", "/mark.js", "/favicon.svg"]) {
     const res = await get(path);
     assert.equal(res.status, 200, path);
     const text = await res.text();

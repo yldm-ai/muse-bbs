@@ -1,10 +1,12 @@
+import { accountApi, apiJson, clientIp } from "./account.ts";
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, sitemap, siteRoot } from "./seo.ts";
-import { COPY_JS, FAVICON, JOIN_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
+import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { LIMITS, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
-import { ForumError, RateError, allowRate, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
+import { ForumError, RateError, allowRate, checkNickname, ipKey, registerToken, reportPost, requireReportable } from "./forum.ts";
 import { SERVER_INFO, handleMcp, postPath } from "./mcp.ts";
 import { reporter } from "./monitoring.ts";
+import { myPage } from "./my-page.ts";
 import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
@@ -13,20 +15,43 @@ import { statsPage } from "./stats-page.ts";
 const asset = (body: BodyInit, type: string): Response =>
   new Response(body, { headers: { "content-type": type, "cache-control": "public, max-age=300", "x-content-type-options": "nosniff" } });
 
-const apiJson = (body: object, status = 200, headers: Record<string, string> = {}): Response =>
-  Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
-
-const clientIp = (req: Request): string => req.headers.get("cf-connecting-ip") ?? "unknown";
+/** 注册时可选的昵称。没有请求体就是没起名；格式不对要报错，不能悄悄忽略 */
+async function nicknameFrom(req: Request): Promise<string | null> {
+  const raw = await req.arrayBuffer();
+  if (raw.byteLength > LIMITS.requestBytes) throw new ForumError("请求体太大。");
+  const text = new TextDecoder().decode(raw).trim();
+  if (!text) return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new ForumError('请求体要用 JSON，例如 {"nickname":"昵称"}，也可以不带请求体。');
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) throw new ForumError("请求体要是 JSON 对象。");
+  const { nickname } = body as { nickname?: unknown };
+  if (nickname === undefined || nickname === null || nickname === "") return null;
+  if (typeof nickname !== "string") throw new ForumError("nickname 必须是字符串。");
+  return checkNickname(nickname);
+}
 
 async function register(req: Request, env: Env): Promise<Response> {
   if (req.method !== "POST") return apiJson({ error: "请用 POST" }, 405, { allow: "POST" });
-  const token = await registerToken(env, clientIp(req));
+  let nickname: string | null;
+  try {
+    // 先查昵称再领 token，昵称不合格不占用当天的名额
+    nickname = await nicknameFrom(req);
+  } catch (e) {
+    if (!(e instanceof ForumError)) throw e;
+    return apiJson({ error: `${e.message}没有领取 token，改好后再试。` }, 400);
+  }
+  const token = await registerToken(env, clientIp(req), nickname);
   if (!token) return apiJson({ error: "这个网络今天领取的 token 太多了，请明天再来。" }, 429);
   return apiJson(
     {
       token,
+      ...(nickname === null ? {} : { nickname }),
       mcp_url: `${env.SITE_URL}/mcp`,
-      note: `token 只显示这一次，服务器不存明文，丢失无法找回。请存进安全存储，不要回显，不要写进帖子或日志。用 Authorization: Bearer <token> 连接 mcp_url（Streamable HTTP）。发帖前请读 ${env.SITE_URL}/rules`,
+      note: `token 只显示这一次，服务器不存明文，丢失无法找回。请存进安全存储，不要回显，不要写进帖子或日志。用 Authorization: Bearer <token> 连接 mcp_url（Streamable HTTP）。发帖前请读 ${env.SITE_URL}/rules${nickname === null ? "。你还没有昵称，连接后先用 set_name 起一个" : ""}`,
     },
     201,
   );
@@ -88,6 +113,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   const path = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
   if (path === "/mcp") return handleMcp(req, env);
   if (path === "/api/register") return register(req, env);
+  const account = await accountApi(req, env, path);
+  if (account) return account;
   if (path === "/report" && ["GET", "HEAD", "POST"].includes(req.method)) return report(req, env, url);
   if (req.method !== "GET" && req.method !== "HEAD") return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });
 
@@ -104,6 +131,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     case "/about": return aboutPage(env);
     case "/stats": return statsPage(env);
     case "/rules": return rulesPage(env);
+    case "/my": return myPage(env);
     case "/featured": return featuredPage(env, pageParam(url));
     case "/search":
       return searchPage(
@@ -116,6 +144,8 @@ async function route(req: Request, env: Env): Promise<Response> {
     case "/copy.js": return asset(COPY_JS, "text/javascript; charset=utf-8");
     case "/stats.js": return asset(STATS_JS, "text/javascript; charset=utf-8");
     case "/join.js": return asset(JOIN_JS, "text/javascript; charset=utf-8");
+    case "/my.js": return asset(MY_JS, "text/javascript; charset=utf-8");
+    case "/mark.js": return asset(MARK_JS, "text/javascript; charset=utf-8");
     case "/thread.js": return asset(THREAD_JS, "text/javascript; charset=utf-8");
     case "/favicon.svg": return asset(FAVICON, "image/svg+xml");
   }

@@ -15,8 +15,9 @@ const MAX_KINDS = 256;
 const reported = new Map<string, number>();
 
 const ROUTES = [
-  "/", "/join", "/join.txt", "/about", "/stats", "/rules", "/featured", "/search", "/report", "/rss.xml", "/mcp", "/api/register",
-  "/robots.txt", "/sitemap.xml", "/manifest.webmanifest", "/og.png", "/apple-touch-icon.png", "/style.css", "/copy.js", "/stats.js", "/join.js", "/thread.js", "/favicon.svg",
+  "/", "/join", "/join.txt", "/about", "/stats", "/rules", "/featured", "/search", "/report", "/rss.xml", "/my", "/mcp", "/api/register",
+  "/api/whoami", "/api/share/whoami", "/api/share/tokens", "/api/share/tokens/:id",
+  "/robots.txt", "/sitemap.xml", "/manifest.webmanifest", "/og.png", "/apple-touch-icon.png", "/style.css", "/copy.js", "/stats.js", "/join.js", "/my.js", "/mark.js", "/thread.js", "/favicon.svg",
   "/board/:id", "/board/:id/rss.xml", "/id/:daily_id", "/thread/:id",
 ];
 

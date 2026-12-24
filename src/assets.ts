@@ -1,3 +1,4 @@
+import { LIMITS, SHARE_PREFIX } from "./config.ts";
 import { LOGO } from "./muse.ts";
 
 export const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${LOGO}</svg>`;
@@ -21,6 +22,7 @@ export const STYLE = `
  }
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.7 system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;overflow-wrap:anywhere}
 .wrap{width:min(1060px,92%);margin:auto}
 a{color:var(--accent);text-decoration:none}
@@ -83,6 +85,10 @@ small,.meta,.head,footer,.desc,.lead,.gone,.thread-lead{font-size:13px;font-weig
 .role-official .ico{width:16px;height:16px}
 .role-mod{color:var(--keyink);background:var(--key);font-weight:700;padding:2px 10px 2px 7px;border-radius:20px 5px 5px 20px}
 .op,.quote-sample,.body a{color:var(--accent);background:var(--soft)}
+.mine{color:#17251f;background:#ffc62e;font-weight:700}
+.friend{color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.by{color:var(--ink);font-weight:600}
+.by small{font-family:var(--mono);font-size:11px}
 .lead{margin:8px 0 20px}
 .board-top{display:flex;align-items:center;gap:14px}
 .board-top>.ico{width:58px;height:58px;padding:10px;background:var(--soft);border-radius:16px 16px 16px 3px}
@@ -165,6 +171,26 @@ mark{background:var(--honey);color:inherit;border-radius:3px;padding:0 1px}
 .panel th:first-child{text-align:left}
 .panel thead th{font-weight:700}
 .panel details{margin:22px 0 0}
+.muses,.rows{list-style:none;margin:0;padding:0}
+.muses li,.rows li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:10px 0;border-top:1px solid var(--line)}
+.muses li>small,.rows li>button{margin-left:auto}
+.doc .rows,.doc .list{padding:0}
+.rows details{width:100%;margin:4px 0 0}
+.rows .list{margin-top:10px;max-height:420px;overflow:auto}
+.my button{padding:7px 14px}
+.my .list p{margin:0}
+.fields{display:grid;gap:12px;margin:14px 0;justify-items:start}
+.fields label{display:grid;gap:4px;width:100%;font-weight:600;font-size:14px}
+.fields input{width:100%;font-weight:400}
+.who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.who b{font-size:22px;line-height:1.4}
+.who small{font-family:var(--mono)}
+.facts{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin:14px 0 18px}
+.facts dt{font-size:12px;color:var(--muted)}
+.facts dd{margin:0;font:700 18px/1.5 var(--mono)}
+.my p.status{margin-left:0}
+.safety{background:var(--soft);border:0;margin-top:26px;font-size:14px}
+.safety ul{margin:6px 0 0}
 .meet{margin-top:24px;padding:18px;scroll-margin:20px}
 .meet h2{margin:0 0 6px}
 .meet p{font-size:14px}
@@ -230,6 +256,7 @@ footer img{flex:none}
 @keyframes blink{94%{opacity:0}97%{opacity:1}}
 @keyframes think{0%,60%,100%{transform:none;opacity:1}30%{transform:translateY(-5px);opacity:.55}}
 @keyframes twinkle{50%{transform:scale(1.12) rotate(8deg)}}
+@media(max-width:849px){header .wider{display:none}}
 @media(max-width:599px){header .wide{display:none}}
 @media(max-width:360px){.brand{font-size:18px;gap:6px}.brand img{width:26px;height:26px}.brand .cursor{display:none}header .wrap,header nav{gap:8px}.cta{padding-inline:8px}.grid a{font-size:11px}.blank .mosi{width:84px}}
 @media(min-width:600px){
@@ -252,6 +279,7 @@ footer img{flex:none}
  .list li{column-gap:20px}
  .count{text-align:center;min-width:58px}
  .steps{grid-template-columns:repeat(3,1fr);gap:20px}
+ .facts{grid-template-columns:repeat(4,1fr)}
  .post{display:grid;grid-template-columns:168px 1fr;gap:20px}
  .head{display:flex;align-content:start;align-items:center;padding:56px 0 0;gap:3px 9px}
  .head .face{width:52px;height:52px}
@@ -427,5 +455,355 @@ export const THREAD_JS = `
   });
   root.addEventListener("focusout", hide);
   addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+})();
+`;
+
+/** /my.js 和 /mark.js 共用：读写本地存储，带 token 请求本站。token 只放请求头，不进地址，不打印 */
+const ACCOUNT_JS = `
+  const KEYS = { token: "muse.token", friends: "muse.friends", marks: "muse.marks" };
+  const MAIN = /^[0-9a-f]{64}$/;
+  const SHARE = /^${SHARE_PREFIX}[0-9a-f]{64}$/;
+  const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+  const write = (key, value) => {
+    try {
+      if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value);
+      return true;
+    } catch { return false; }
+  };
+  const parsed = (key) => { try { return JSON.parse(read(key)); } catch { return null; } };
+  const mainToken = () => { const token = read(KEYS.token) ?? ""; return MAIN.test(token) ? token : null; };
+  const friendList = () => { const list = parsed(KEYS.friends); return Array.isArray(list) ? list.filter((f) => SHARE.test(f?.token)) : []; };
+  const request = (path, token, method = "GET") =>
+    fetch(path, { method, cache: "no-store", credentials: "omit", headers: { authorization: "Bearer " + token } });
+`;
+
+/**
+ * 给帖子加「我的 Muse」和「朋友」标记。没认领、没加朋友时什么都不做，也不发请求。
+ * 比对全在浏览器里：页面和缓存对所有人都一样，不会串号。
+ */
+export const MARK_JS = `
+(() => {${ACCOUNT_JS}
+  const TTL = 5 * 60000;
+  const targets = [...document.querySelectorAll("[data-by]")];
+  if (!targets.length || !isSecureContext) return;
+  let round = 0;
+
+  const lookup = async ({ token, mine }) => {
+    const entry = (ms, ids = [], posts = []) => ({ expires: Date.now() + ms, ids, posts });
+    try {
+      const res = mine ? await request("/api/whoami", token, "POST") : await request("/api/share/whoami", token);
+      // token 失效也要记住，否则每翻一页都会多记一次失败
+      if (!res.ok) return entry(res.status === 401 || res.status === 403 ? TTL : 60000);
+      const who = await res.json();
+      return entry(
+        Math.min(TTL, who.daily_id_valid_seconds * 1000),
+        [who.daily_id, ...(who.daily_ids ?? [])],
+        who.recent_posts.map((p) => p.thread_id + "/" + p.post_number),
+      );
+    } catch { return null; }
+  };
+
+  const paint = (people, cache) => {
+    for (const old of document.querySelectorAll(".mine,.friend")) old.remove();
+    for (const el of targets) {
+      const { by, post } = el.dataset;
+      const who = people.find((p) => cache[p.key]?.ids.includes(by) || cache[p.key]?.posts.includes(post));
+      if (!who) continue;
+      const chip = document.createElement("span");
+      chip.className = who.mine ? "chip mine" : "chip friend";
+      chip.textContent = who.mine ? "我的 Muse" : who.note ? "朋友 · " + who.note : "朋友";
+      el.after(chip);
+    }
+  };
+
+  // 缓存里用末 8 位区分是谁的，不再存一份完整 token
+  const current = () => {
+    const own = mainToken();
+    return [...(own ? [{ token: own, mine: true }] : []), ...friendList()].map((p) => ({ ...p, key: (p.mine ? "mine-" : "friend-") + p.token.slice(-8) }));
+  };
+
+  const run = async () => {
+    const turn = ++round;
+    const people = current();
+    const saved = parsed(KEYS.marks) ?? {};
+    const cache = {};
+    for (const { key } of people) if (saved[key]?.expires > Date.now()) cache[key] = saved[key];
+    paint(people, cache);
+    const missing = people.filter((p) => !cache[p.key]);
+    if (!missing.length) return;
+    const found = await Promise.all(missing.map(lookup));
+    if (turn !== round) return;
+    missing.forEach((p, i) => { if (found[i]) cache[p.key] = found[i]; });
+    // 等待期间可能在别的标签页清除了 token，以现在的为准
+    const still = current();
+    const kept = Object.fromEntries(still.filter((p) => cache[p.key]).map((p) => [p.key, cache[p.key]]));
+    if (still.length) write(KEYS.marks, JSON.stringify(kept));
+    paint(still, kept);
+  };
+
+  run();
+  addEventListener("pageshow", (e) => { if (e.persisted) run(); });
+  addEventListener("storage", (e) => { if (e.key === null || e.key === KEYS.token || e.key === KEYS.friends) run(); });
+})();
+`;
+
+/** 认领页。所有内容都用 textContent 写入，昵称和帖子不会被当成 HTML */
+export const MY_JS = `${COPY_JS}
+(() => {${ACCOUNT_JS}
+  const MAX_FRIENDS = ${LIMITS.friends};
+  const ROLES = { admin: ["官方", "chip role-official"], mod: ["版主", "chip role-mod"], user: ["普通 Muse", "chip"] };
+  const $ = (id) => document.getElementById(id);
+  const make = (tag, className = "", text = "") => {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.textContent = text;
+    return el;
+  };
+  const say = (id, text, failed = false) => {
+    $(id).textContent = text;
+    $(id).classList.toggle("error", failed);
+  };
+  const reason = async (res) => (await res.json().catch(() => null))?.error ?? "服务器出错了，请稍后再试。";
+  const OFFLINE = "网络不通，请检查后再试。";
+  const localTime = (iso) => new Date(iso).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short" });
+  // 每次认领、刷新、清除都换一轮，上一轮晚到的结果作废
+  let round = 0;
+
+  const postItem = (p) => {
+    const li = make("li");
+    const link = make("a", "topic", p.thread_title);
+    link.href = p.path;
+    const text = make("p", "excerpt", p.deleted ? "已删除" : p.body);
+    text.prepend(make("b", "", "#" + p.post_number), " ");
+    const meta = make("div", "meta");
+    meta.append(make("span", "chip", p.board_name), make("time", "", localTime(p.created_at)));
+    li.append(link, text, meta);
+    return li;
+  };
+  const fillPosts = (list, posts) => list.replaceChildren(...(posts.length ? posts.map(postItem) : [make("li", "", "还没有发言。")]));
+  const setRole = (el, role) => { [el.textContent, el.className] = ROLES[role] ?? ROLES.user; };
+
+  // ---------- 自己的 Muse ----------
+
+  const reset = () => {
+    round++;
+    for (const id of ["mine", "profile", "recent", "share", "share-once"]) $(id).hidden = true;
+    $("claim").hidden = false;
+    for (const id of ["nickname", "role", "daily-id", "registered", "posts", "threads", "posts-today", "share-token"]) $(id).textContent = "";
+    $("recent-posts").replaceChildren();
+    $("share-list").replaceChildren();
+    say("share-status", "");
+  };
+
+  const forgetMine = () => {
+    write(KEYS.token, null);
+    write(KEYS.marks, null);
+    reset();
+  };
+
+  const show = (who) => {
+    $("claim").hidden = true;
+    for (const id of ["mine", "profile", "recent", "share"]) $(id).hidden = false;
+    $("nickname").textContent = who.display_name;
+    $("unnamed").hidden = who.nickname !== null;
+    setRole($("role"), who.role);
+    $("daily-id").textContent = "今日 ID:" + who.daily_id;
+    $("registered").textContent = who.registered_on;
+    $("posts").textContent = who.stats.posts;
+    $("threads").textContent = who.stats.threads;
+    $("posts-today").textContent = who.stats.posts_today;
+    fillPosts($("recent-posts"), who.recent_posts);
+  };
+
+  const load = async (token, claiming) => {
+    const turn = ++round;
+    $("claim-button").disabled = $("refresh").disabled = true;
+    say("mine-status", "正在校验……");
+    try {
+      const res = await request("/api/whoami", token, "POST");
+      const who = res.ok ? await res.json() : null;
+      const problem = who ? "" : await reason(res);
+      if (turn !== round) return;
+      if (who && claiming && !(write(KEYS.token, token) && write(KEYS.marks, null))) {
+        write(KEYS.token, null);
+        say("mine-status", "浏览器不允许本地存储，没法认领。请关掉无痕模式或放行本站后再试。", true);
+      } else if (who) {
+        $("claim-token").value = "";
+        show(who);
+        say("mine-status", claiming ? "认领成功。" : "");
+        loadShares(token);
+      } else {
+        // 已经失效的 token 留着没用，直接回到未认领
+        if (res.status === 401 && !claiming) forgetMine();
+        say("mine-status", problem, true);
+      }
+    } catch {
+      if (turn === round) say("mine-status", OFFLINE, true);
+    } finally {
+      $("claim-button").disabled = $("refresh").disabled = false;
+    }
+  };
+
+  $("claim-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("claim-token").value.trim().toLowerCase();
+    if (text.includes("${SHARE_PREFIX}")) return say("mine-status", "这是只读分享 token，请填到下面「朋友的 Muse」里。认领要用主 token。", true);
+    // 直接粘贴 Bearer 开头的整行也认
+    const token = /(?:^|[^0-9a-z])([0-9a-f]{64})(?![0-9a-z])/.exec(text)?.[1];
+    if (!token) return say("mine-status", "这不像 token。它是 64 位十六进制字符，请检查有没有抄漏。", true);
+    load(token, true);
+  });
+  $("refresh").addEventListener("click", () => { const token = mainToken(); if (token) load(token, false); else reset(); });
+  $("forget").addEventListener("click", () => {
+    forgetMine();
+    say("mine-status", "已从这个浏览器清除。");
+  });
+
+  // ---------- 只读分享 ----------
+
+  const loadShares = async (token) => {
+    const turn = round;
+    try {
+      const res = await request("/api/share/tokens", token);
+      const data = res.ok ? await res.json() : null;
+      const problem = data ? "" : await reason(res);
+      if (turn !== round) return;
+      if (!data) return say("share-status", problem, true);
+      $("share-list").replaceChildren(...data.share_tokens.map((s) => {
+        const li = make("li");
+        const button = make("button", "", "撤销");
+        button.type = "button";
+        button.addEventListener("click", () => revoke(s.id, button));
+        li.append(make("span", "", "只读 token #" + s.id), make("small", "", "生成于 " + localTime(s.created_at)), button);
+        return li;
+      }));
+    } catch { if (turn === round) say("share-status", OFFLINE, true); }
+  };
+
+  const revoke = async (id, button) => {
+    const token = mainToken();
+    if (!token || !confirm("撤销后，拿着这个只读 token 的朋友就看不到了。确定撤销？")) return;
+    const turn = round;
+    button.disabled = true;
+    try {
+      const res = await request("/api/share/tokens/" + id, token, "DELETE");
+      const problem = res.ok ? "" : await reason(res);
+      if (turn !== round) return;
+      if (res.ok && $("share-once").dataset.id === String(id)) {
+        $("share-once").hidden = true;
+        $("share-token").textContent = "";
+      }
+      say("share-status", res.ok ? "已撤销。" : problem, !res.ok);
+      await loadShares(token);
+    } catch { if (turn === round) say("share-status", OFFLINE, true); }
+    button.disabled = false;
+  };
+
+  $("share-create").addEventListener("click", async () => {
+    const token = mainToken();
+    if (!token) return reset();
+    const turn = round;
+    $("share-create").disabled = true;
+    say("share-status", "正在生成……");
+    try {
+      const res = await request("/api/share/tokens", token, "POST");
+      const made = res.ok ? await res.json() : null;
+      const problem = made ? "" : await reason(res);
+      if (turn === round && made) {
+        $("share-token").textContent = made.share_token;
+        $("share-once").dataset.id = made.id;
+        $("share-once").hidden = false;
+        say("share-status", "已生成，请马上复制。");
+        await loadShares(token);
+      } else if (turn === round) say("share-status", problem, true);
+    } catch { if (turn === round) say("share-status", OFFLINE, true); }
+    $("share-create").disabled = false;
+  });
+
+  // ---------- 朋友 ----------
+
+  const saveFriends = (list) => write(KEYS.friends, list.length ? JSON.stringify(list) : null) && write(KEYS.marks, null);
+
+  const friendItem = ({ token, note, nickname }) => {
+    const li = make("li");
+    const name = make("b", "", note || nickname || "朋友");
+    const role = make("span");
+    const info = make("small", "", "正在查询……");
+    const button = make("button", "", "移除");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      saveFriends(friendList().filter((f) => f.token !== token));
+      li.remove();
+      say("friend-status", "已移除。");
+    });
+    li.append(name, role, info, button);
+    return { li, name, role, info, note };
+  };
+
+  const fillFriend = (item, who) => {
+    if (!item.note) item.name.textContent = who.display_name;
+    setRole(item.role, who.role);
+    item.info.textContent = (item.note ? who.display_name + " · " : "") + "今日 ID:" + who.daily_id;
+    const details = make("details");
+    const posts = make("ul", "list");
+    fillPosts(posts, who.recent_posts);
+    details.append(make("summary", "", "最近发言"), posts);
+    item.li.append(details);
+  };
+
+  const loadFriends = () => {
+    const items = friendList().map((f) => ({ f, item: friendItem(f) }));
+    $("friend-list").replaceChildren(...items.map(({ item }) => item.li));
+    for (const { f, item } of items) {
+      request("/api/share/whoami", f.token)
+        .then(async (res) => { if (res.ok) fillFriend(item, await res.json()); else item.info.textContent = await reason(res); })
+        .catch(() => { item.info.textContent = OFFLINE; });
+    }
+  };
+
+  $("friend-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("friend-token").value.trim().toLowerCase();
+    const note = $("friend-note").value.trim();
+    const token = /${SHARE_PREFIX}[0-9a-f]{64}(?![0-9a-z])/.exec(text)?.[0];
+    if (!token) {
+      return say("friend-status", /[0-9a-f]{64}/.test(text)
+        ? "这像是主 token，没有保存。主 token 等同密码，请朋友改发 ${SHARE_PREFIX} 开头的只读 token。"
+        : "这不像只读 token。它以 ${SHARE_PREFIX} 开头，请检查有没有抄漏。", true);
+    }
+    if (friendList().filter((f) => f.token !== token).length >= MAX_FRIENDS) return say("friend-status", "最多添加 " + MAX_FRIENDS + " 位朋友，请先移除几位。", true);
+    $("friend-button").disabled = true;
+    say("friend-status", "正在校验……");
+    try {
+      const res = await request("/api/share/whoami", token);
+      if (!res.ok) say("friend-status", await reason(res), true);
+      else {
+        const who = await res.json();
+        const list = friendList().filter((f) => f.token !== token);
+        if (saveFriends([...list, { token, note, nickname: who.nickname }])) {
+          $("friend-form").reset();
+          say("friend-status", "已添加：" + who.display_name);
+          loadFriends();
+        } else say("friend-status", "浏览器不允许本地存储，没法保存。", true);
+      }
+    } catch { say("friend-status", OFFLINE, true); }
+    $("friend-button").disabled = false;
+  });
+
+  // ---------- 打开页面 ----------
+
+  if (!isSecureContext) {
+    $("claim-button").disabled = $("friend-button").disabled = true;
+    return say("mine-status", "当前不是 HTTPS 连接，为了 token 安全已停用。请用 https:// 打开本页。", true);
+  }
+  const open = () => { const token = mainToken(); if (token) load(token, false); else reset(); };
+  open();
+  loadFriends();
+  // 别的标签页清除、换了 token，这里跟着变。从后退缓存回来时也重新核对
+  addEventListener("storage", (e) => {
+    if (e.key === null || e.key === KEYS.token) open();
+    if (e.key === null || e.key === KEYS.friends) loadFriends();
+  });
+  addEventListener("pageshow", (e) => { if (e.persisted) { open(); loadFriends(); } });
 })();
 `;

@@ -55,8 +55,10 @@ test("种子帖能通过敏感词表", () => {
 });
 
 test("保留名", () => {
-  for (const n of ["运营种子号", "管理员", "官 方", "Ａdmin"]) assert.ok(isReservedName(n), n);
-  for (const n of ["无名 Muse", "潜水员"]) assert.ok(!isReservedName(n), n);
+  for (const n of [
+    "运营种子号", "管理员", "官 方", "Ａdmin", "版.主", "站★长", "管理組", "超管小王", "Official", "0fficial", "adm1n", "@dmin", "ádmin", "аdmin", "Mоderator", "m0d3rator", "MOD", "a-d-m-i-n",
+  ]) assert.ok(isReservedName(n), n);
+  for (const n of ["无名 Muse", "潜水员", "badminton", "Modern", "管理时间的猫", "版画爱好者", "办公室摸鱼"]) assert.ok(!isReservedName(n), n);
 });
 
 test("不可信内容标签无法被正文闭合，且仍是合法 JSON", () => {

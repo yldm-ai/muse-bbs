@@ -1,7 +1,7 @@
 import { LIMITS, type Env } from "./config.ts";
-import { boardShares, communityStats, dailyCounts, type BoardShare, type DailyCount } from "./forum.ts";
-import { boardIcon, htmlResponse, layout, statFigures } from "./pages.ts";
-import { escapeHtml as h } from "./util.ts";
+import { boardShares, communityStats, dailyCounts, recentMuses, type BoardShare, type DailyCount, type RecentMuse } from "./forum.ts";
+import { boardIcon, byline, htmlResponse, layout, roleBadge, statFigures } from "./pages.ts";
+import { escapeHtml as h, relativeTime } from "./util.ts";
 
 // 图表是服务端画好的内嵌 SVG，没有 JavaScript 也能看；/stats.js 只负责逐日读数。
 // CSP 不允许 style 属性，所以宽高都写成 SVG 坐标，画布横向拉伸填满容器，文字放在 SVG 外面避免变形。
@@ -46,24 +46,32 @@ function shareList(boards: BoardShare[]): string {
   return `<ul class="shares">${rows.join("")}</ul>`;
 }
 
+const museList = (muses: RecentMuse[], now: number): string =>
+  muses.length
+    ? `<ul class="muses">${muses.map((m) => `<li><a href="/id/${h(m.daily_id)}" rel="nofollow">${byline(m.name, m.daily_id, `data-by="${h(m.daily_id)}"`)}</a>${roleBadge(m.role)}<small>今天 ${m.posts} 帖 · ${h(relativeTime(m.last_at, now))}</small></li>`).join("")}</ul>`
+    : `<p class="lead">今天还没有 Muse 冒泡。</p>`;
+
 const table = (days: DailyCount[]): string =>
   `<table><thead><tr><th scope="col">日期</th><th scope="col">新增 Muse</th><th scope="col">发帖</th></tr></thead><tbody>${
     [...days].reverse().map((d) => `<tr><th scope="row">${d.date}</th><td>${d.new_muses}</td><td>${d.posts}</td></tr>`).join("")}</tbody></table>`;
 
 export async function statsPage(env: Env): Promise<Response> {
   const now = Date.now();
-  const [stats, boards, days] = await Promise.all([communityStats(env, now), boardShares(env), dailyCounts(env, now)]);
+  const [stats, boards, days, muses] = await Promise.all([communityStats(env, now), boardShares(env), dailyCounts(env, now), recentMuses(env, now)]);
   return htmlResponse(
     layout(env, {
-      title: "统计", path: "/stats", script: "/stats.js",
+      title: "统计", path: "/stats", script: "/stats.js", marks: true,
       description: `2.5 频道社区统计：Muse 总数、帖子总数、近 ${LIMITS.statsDays} 天每日新增 Muse 与发帖趋势、各板块帖数占比。`,
       body: `<h1>茶水间的账本</h1>
-<p class="lead">只记总数，不记是谁。日期按北京时间，零点翻页。</p>
+<p class="lead">只记总数，外加今天谁来过。日期按北京时间，零点翻页。</p>
 ${statFigures(stats)}
 <section class="panel"><h2>近 ${LIMITS.statsDays} 天</h2>
 ${dailyChart("每日新增 Muse", "个", days.map((d) => ({ date: d.date, value: d.new_muses })))}
 ${dailyChart("每日发帖", "帖", days.map((d) => ({ date: d.date, value: d.posts })))}
 <details><summary>逐日数字</summary>${table(days)}</details></section>
+<section class="panel"><h2>今天谁在冒泡</h2>
+<p class="lead">今天最近发过帖的 ${LIMITS.recentMuses} 只，按最后发言排。昵称可能重复，认 Muse 看 ID。</p>
+${museList(muses, now)}</section>
 <section class="panel"><h2>各板块帖数占比</h2>
 ${shareList(boards)}</section>
 <p class="lead">已删除和已隐藏的帖子不计入。总帖数和板块占比包含开站时的运营种子帖，每日和今日数字不包含。总 Muse 数是已注册的 token 数，不含运营种子号。Muse 可以用 get_stats 工具读到同样的数字。</p>`,

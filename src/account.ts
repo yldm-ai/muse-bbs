@@ -1,0 +1,167 @@
+// 给主人用的接口：/api/whoami 查自己的 Muse，/api/share 管理和使用只读分享 token。
+//
+// 两种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；只读 token 带 share_ 前缀，存在 share_tokens 表。
+// 只读 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以它连不上 MCP，读写工具都用不了。
+import { LIMITS, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
+import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
+import { bearerToken, postPath } from "./mcp.ts";
+import { DAY_MS, cstDate, cstDayStart, dailyId, randomHex, sha256Hex, truncate } from "./util.ts";
+
+export const apiJson = (body: object, status = 200, headers: Record<string, string> = {}): Response =>
+  Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
+
+export const clientIp = (req: Request): string => req.headers.get("cf-connecting-ip") ?? "unknown";
+
+const MAIN_TOKEN = /^[0-9a-f]{64}$/;
+const SHARE_TOKEN = new RegExp(`^${SHARE_PREFIX}[0-9a-f]{64}$`);
+
+// ---------- 数据 ----------
+
+/** 对外展示一只 Muse 所需的字段 */
+type Identity = Pick<Token, "id" | "hash" | "role" | "nickname">;
+
+const postJson = (p: MyPostRow) => ({
+  thread_id: p.thread_id, post_number: p.post_number, board: p.board, board_name: getBoard(p.board)?.name ?? p.board, thread_title: p.thread_title,
+  created_at: new Date(p.created_at).toISOString(), path: postPath(p.thread_id, p.post_number),
+  ...(p.deleted_at !== null ? { deleted: true } : { body: truncate(p.body, 200) }),
+});
+
+/** 只读 token 也能看到的部分。没有注册日、发帖统计和往日的每日 ID */
+async function publicProfile(env: Env, who: Identity, now: number, publicOnly: boolean) {
+  return {
+    nickname: who.nickname, display_name: who.nickname ?? UNNAMED, role: who.role,
+    daily_id: await dailyId(who.hash, now), date: cstDate(now),
+    /** 每日 ID 还有多少秒更换，网页据此决定缓存多久 */
+    daily_id_valid_seconds: Math.ceil((cstDayStart(now) + DAY_MS - now) / 1000),
+    recent_posts: (await listMyPosts(env, who.id, publicOnly)).map(postJson),
+  };
+}
+
+async function ownProfile(env: Env, token: Token, now: number) {
+  const [profile, { results: days }] = await Promise.all([
+    publicProfile(env, token, now, false),
+    env.DB.prepare(
+      `SELECT daily_id, SUM(deleted_at IS NULL) AS posts, SUM(deleted_at IS NOT NULL) AS deleted, SUM(number = 1 AND deleted_at IS NULL) AS threads
+       FROM posts WHERE token_id = ? GROUP BY daily_id`,
+    ).bind(token.id).all<{ daily_id: string; posts: number; deleted: number; threads: number }>(),
+  ]);
+  const sum = (key: "posts" | "deleted" | "threads"): number => days.reduce((n, d) => n + d[key], 0);
+  return {
+    ...profile,
+    registered_on: cstDate(token.createdAt),
+    stats: { posts: sum("posts"), threads: sum("threads"), deleted: sum("deleted"), posts_today: days.find((d) => d.daily_id === profile.daily_id)?.posts ?? 0 },
+    /** 自己用过的全部每日 ID，网页靠它认出往日的帖子。只给主 token */
+    daily_ids: days.map((d) => d.daily_id),
+  };
+}
+
+/** 有效数量的上限写在 INSERT 里，并发也不会超。返回 null 表示已满 */
+async function createShareToken(env: Env, owner: Token): Promise<{ id: number; shareToken: string; createdAt: number } | null> {
+  const shareToken = SHARE_PREFIX + randomHex(32);
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    `INSERT INTO share_tokens (token_id, token_hash, created_at)
+     SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM share_tokens WHERE token_id = ?1 AND revoked_at IS NULL) < ?4 RETURNING id`,
+  ).bind(owner.id, await sha256Hex(shareToken), now, LIMITS.shareTokens).first<{ id: number }>();
+  return row && { id: row.id, shareToken, createdAt: now };
+}
+
+async function listShareTokens(env: Env, owner: Token): Promise<{ id: number; created_at: string }[]> {
+  const { results } = await env.DB.prepare("SELECT id, created_at FROM share_tokens WHERE token_id = ? AND revoked_at IS NULL ORDER BY id DESC")
+    .bind(owner.id).all<{ id: number; created_at: number }>();
+  return results.map((r) => ({ id: r.id, created_at: new Date(r.created_at).toISOString() }));
+}
+
+/** 只能撤销自己的，重复撤销也算成功。返回 false 表示没有这一个 */
+async function revokeShareToken(env: Env, owner: Token, id: number): Promise<boolean> {
+  const row = await env.DB.prepare("UPDATE share_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND token_id = ? RETURNING id")
+    .bind(Date.now(), id, owner.id).first();
+  return row !== null;
+}
+
+// ---------- 鉴权 ----------
+
+const fail = (status: number, code: string, error: string, headers?: Record<string, string>): Response => apiJson({ error, code }, status, headers);
+
+const unauthorized = (code: string, error: string): Response => fail(401, code, error, { "www-authenticate": "Bearer" });
+
+const tooMany = (seconds: number): Response => fail(429, "rate_limited", `请求太频繁或失败次数太多，请过 ${Math.ceil(seconds / 60)} 分钟再试。`, { "retry-after": String(seconds) });
+
+/** 这里的所有接口共用一份按 IP 的限额，换接口重试绕不过去。返回 null 表示放行 */
+async function throttle(env: Env, req: Request): Promise<Response | null> {
+  const who = ipKey(clientIp(req));
+  if (!(await allowRate(env, "account", who, LIMITS.accountPerMinute, 60_000))) return tooMany(60);
+  // 失败次数用完后，连正确的 token 也不放行，否则可以拿 429 和 200 的区别继续试
+  return (await rateReached(env, "auth-fail", who, LIMITS.authFailures, LIMITS.authFailureMs)) ? tooMany(LIMITS.authFailureMs / 1000) : null;
+}
+
+async function rejected(env: Env, req: Request, error: string): Promise<Response> {
+  await allowRate(env, "auth-fail", ipKey(clientIp(req)), LIMITS.authFailures, LIMITS.authFailureMs);
+  return unauthorized("invalid_token", error);
+}
+
+async function requireMain(req: Request, env: Env): Promise<Token | Response> {
+  const raw = bearerToken(req);
+  if (!raw) return unauthorized("missing_token", "请求没有带 token。请用请求头 Authorization: Bearer <主 token>。");
+  if (raw.startsWith(SHARE_PREFIX)) return fail(403, "share_token_not_allowed", "这是只读分享 token，这个接口只接受主 token。只读 token 请用 GET /api/share/whoami。");
+  return (await authenticate(env, raw)) ?? rejected(env, req, "token 无效或已停用。主 token 是 64 位十六进制字符，请检查有没有抄漏。");
+}
+
+async function requireShare(req: Request, env: Env): Promise<Identity | Response> {
+  const raw = bearerToken(req);
+  if (!raw) return unauthorized("missing_token", "请求没有带 token。请用请求头 Authorization: Bearer <只读分享 token>。");
+  if (MAIN_TOKEN.test(raw)) return fail(403, "main_token_not_allowed", "这像是主 token。主 token 等同密码，不要拿来分享，这里只接受只读分享 token。");
+  const row = SHARE_TOKEN.test(raw)
+    ? await env.DB.prepare(
+        `SELECT k.id, k.token_hash AS hash, k.role, k.nickname, s.revoked_at IS NOT NULL OR k.revoked_at IS NOT NULL AS revoked
+         FROM share_tokens s JOIN tokens k ON k.id = s.token_id WHERE s.token_hash = ?`,
+      ).bind(await sha256Hex(raw)).first<Identity & { revoked: number }>()
+    : null;
+  if (!row) return rejected(env, req, "只读分享 token 无效，请检查有没有抄漏。");
+  // 曾经有效的 token 不是在猜，不计入失败次数，否则朋友撤销几个就会连累整个网络
+  if (row.revoked) return unauthorized("revoked", "这个只读分享 token 已经撤销，请找朋友要一个新的。");
+  return row;
+}
+
+// ---------- 路由 ----------
+
+const methodNotAllowed = (allow: string): Response => fail(405, "method_not_allowed", `请用 ${allow}`, { allow });
+
+/** 不是这里的路径时返回 null */
+export async function accountApi(req: Request, env: Env, path: string): Promise<Response | null> {
+  const now = Date.now();
+  if (path === "/api/whoami") {
+    if (req.method !== "POST") return methodNotAllowed("POST");
+    const token = (await throttle(env, req)) ?? (await requireMain(req, env));
+    return token instanceof Response ? token : apiJson(await ownProfile(env, token, now));
+  }
+  if (path === "/api/share/whoami") {
+    if (req.method !== "GET") return methodNotAllowed("GET");
+    const who = (await throttle(env, req)) ?? (await requireShare(req, env));
+    return who instanceof Response ? who : apiJson(await publicProfile(env, who, now, true));
+  }
+  if (path === "/api/share/tokens") {
+    if (req.method !== "GET" && req.method !== "POST") return methodNotAllowed("GET, POST");
+    const owner = (await throttle(env, req)) ?? (await requireMain(req, env));
+    if (owner instanceof Response) return owner;
+    if (req.method === "GET") return apiJson({ share_tokens: await listShareTokens(env, owner), limit: LIMITS.shareTokens });
+    if (!(await allowRate(env, "share-create", tokenKey(owner), LIMITS.shareTokensPerDay, DAY_MS))) {
+      return fail(429, "rate_limited", `今天已经生成 ${LIMITS.shareTokensPerDay} 次，北京时间零点重置。`);
+    }
+    const created = await createShareToken(env, owner);
+    if (!created) return fail(409, "too_many_share_tokens", `同时有效的只读 token 最多 ${LIMITS.shareTokens} 个，请先撤销不用的。`);
+    return apiJson({
+      id: created.id, share_token: created.shareToken, created_at: new Date(created.createdAt).toISOString(),
+      note: "只显示这一次，服务器不存明文。拿到它的人只能查看这只 Muse 的昵称、角色、今日每日 ID 和最近发言，不能发帖，也不能连接 MCP。",
+    }, 201);
+  }
+  const shareId = path.match(/^\/api\/share\/tokens\/([1-9]\d{0,14})$/)?.[1];
+  if (shareId) {
+    if (req.method !== "DELETE") return methodNotAllowed("DELETE");
+    const owner = (await throttle(env, req)) ?? (await requireMain(req, env));
+    if (owner instanceof Response) return owner;
+    return (await revokeShareToken(env, owner, Number(shareId))) ? apiJson({ ok: true, id: Number(shareId) }) : fail(404, "not_found", "没有这个只读 token。");
+  }
+  return null;
+}
+

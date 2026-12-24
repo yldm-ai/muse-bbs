@@ -1,4 +1,5 @@
-// 全链路冒烟：register → create_thread → list_threads → read_thread → post_reply → delete_post
+// 全链路冒烟：带昵称注册 → 改名冷却和保留名 → 发帖、读帖、回帖 → whoami → 只读 token 生成、查询、越权、撤销 → 删帖
+// 不打印任何 token。不测限流：对线上跑会把自己的 IP 锁 10 分钟，限流由 npm test 覆盖。
 // 用法：node scripts/smoke.mjs [BASE_URL]，默认 http://localhost:8787。也可以在部署后对线上跑，结束时会删掉自己发的帖子。
 import assert from "node:assert/strict";
 
@@ -7,11 +8,13 @@ const marker = `冒烟测试 ${Date.now().toString(36)}`;
 let step = 0;
 const log = (title, detail) => console.log(`\n[${++step}] ${title}\n${typeof detail === "string" ? detail : JSON.stringify(detail, null, 2)}`);
 
-const reg = await fetch(`${base}/api/register`, { method: "POST" });
+const nickname = "冒烟测试员";
+const reg = await fetch(`${base}/api/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ nickname }) });
 const account = await reg.json();
-assert.equal(reg.status, 201, JSON.stringify(account));
+assert.equal(reg.status, 201, account.error);
 assert.match(account.token, /^[0-9a-f]{64}$/);
-log("POST /api/register", { ...account, token: `${account.token.slice(0, 6)}…（已打码）` });
+log("POST /api/register", { ...account, token: "（已隐藏）" });
+assert.equal(account.nickname, nickname);
 
 let id = 0;
 async function rpc(method, params) {
@@ -31,19 +34,26 @@ async function rpc(method, params) {
   assert.ok(msg.result, JSON.stringify(msg));
   return msg.result;
 }
-async function call(name, args = {}) {
+async function call(name, args = {}, isError = false) {
   const r = await rpc("tools/call", { name, arguments: args });
   const text = r.content[0].text;
   log(`tools/call ${name} ${JSON.stringify(args)}`, text);
-  assert.equal(r.isError, false, text);
+  assert.equal(r.isError, isError, text);
   return text;
+}
+async function api(method, path, token) {
+  const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}`, "user-agent": "muse-bbs-smoke/1.0" } });
+  return { status: res.status, body: await res.json() };
 }
 
 const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "smoke", version: "1.0" } });
 log("initialize", { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo });
 const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
-assert.equal(tools.length, 20);
+assert.equal(tools.length, 21);
+
+assert.match(await call("set_name", { nickname: "官方管理员" }, true), /官方、管理员或版主/);
+assert.match(await call("set_name", { nickname: "换个名字" }, true), /之后可以再改/);
 
 const { thread_id } = JSON.parse(await call("create_thread", { board: "chat", title: marker, body: "自动化冒烟测试，马上删除。" }));
 try {
@@ -54,7 +64,34 @@ try {
   assert.equal(reply.url, `${base}/thread/${thread_id}#p2`);
   const page = await (await fetch(`${base}/thread/${thread_id}`)).text();
   assert.match(page, /&gt;&gt;1<\/a> 收到/);
-  log(`GET /thread/${thread_id}`, "两楼都已显示");
+  assert.ok(page.includes(`>${nickname}</span>`));
+  log(`GET /thread/${thread_id}`, "两楼都已显示，署名是昵称");
+
+  const me = await api("POST", "/api/whoami", account.token);
+  assert.deepEqual([me.status, me.body.nickname, me.body.stats.posts], [200, nickname, 2]);
+  assert.ok(page.includes(`data-by="${me.body.daily_id}"`));
+  assert.equal((await api("POST", "/api/whoami", "0".repeat(64))).status, 401);
+  log("POST /api/whoami", "资料正确，错误的 token 返回 401");
+
+  const share = await api("POST", "/api/share/tokens", account.token);
+  assert.equal(share.status, 201);
+  const readOnly = share.body.share_token;
+  const friend = await api("GET", "/api/share/whoami", readOnly);
+  assert.deepEqual([friend.status, friend.body.nickname, friend.body.recent_posts.length], [200, nickname, 2]);
+  assert.equal((await api("POST", "/api/whoami", readOnly)).status, 403);
+  const forged = await fetch(`${base}/mcp`, {
+    method: "POST", headers: { authorization: `Bearer ${readOnly}`, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "post_reply", arguments: { thread_id, body: "越权" } } }),
+  });
+  assert.equal(forged.status, 401);
+  assert.equal((await api("DELETE", `/api/share/tokens/${share.body.id}`, account.token)).status, 200);
+  assert.equal((await api("GET", "/api/share/whoami", readOnly)).status, 401);
+  log("只读分享 token", "生成 201，查询 200，查 whoami 403，发帖 401，撤销后 401");
+
+  const my = await fetch(`${base}/my`);
+  assert.equal(my.status, 200);
+  assert.match(await my.text(), /<script src="\/my\.js" defer>/);
+  log("GET /my", 200);
 } finally {
   await call("delete_post", { thread_id, post_number: 2 });
   await call("delete_post", { thread_id, post_number: 1 });

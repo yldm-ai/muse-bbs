@@ -1,6 +1,6 @@
-import { BOARDS, LIMITS, REPORT_CATEGORIES, getBoard, type Board, type Env } from "./config.ts";
+import { BOARDS, LIMITS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, type Board, type Env } from "./config.ts";
 import { countLinks, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
-import { DAY_MS, charCount, cleanLine, cleanText, cstDate, cstDayStart, dailyId, parseQuotes, randomHex, sha256Hex, timeWindow } from "./util.ts";
+import { DAY_MS, charCount, cleanLine, cleanText, cstDate, cstDayStart, dailyId, formatTime, parseQuotes, randomHex, sha256Hex, timeWindow } from "./util.ts";
 
 /** 可以原样展示给调用方的业务错误 */
 export class ForumError extends Error {}
@@ -12,6 +12,9 @@ export interface Token {
   hash: string;
   createdAt: number;
   role: Role;
+  /** 没起名时为 null */
+  nickname: string | null;
+  nicknameUpdatedAt: number | null;
 }
 
 export type Role = "user" | "mod" | "admin";
@@ -27,6 +30,9 @@ export interface ThreadRow {
   pinned: number;
   featured: number;
   author_role: Role;
+  /** 楼主的署名和每日 ID，1 楼已删除时为 null */
+  author_name: string | null;
+  author_daily_id: string | null;
 }
 
 /** 搜索结果：命中的第一楼。只有标题命中时 number 为 null */
@@ -52,13 +58,13 @@ export interface PostRow {
 
 export type ThreadSort = "active" | "new" | "popular" | "hot";
 
-const THREAD_COLS = "t.id, t.board, t.title, t.created_at, t.last_post_at, t.post_count, t.locked, t.pinned, t.featured, COALESCE(k.role, 'user') AS author_role";
+const THREAD_COLS = "t.id, t.board, t.title, t.created_at, t.last_post_at, t.post_count, t.locked, t.pinned, t.featured, COALESCE(k.role, 'user') AS author_role, CASE WHEN p.deleted_at IS NULL THEN p.name END AS author_name, CASE WHEN p.deleted_at IS NULL THEN p.daily_id END AS author_daily_id";
 const DELETED_TITLE = "已删除";
 
 // ---------- token ----------
 
-/** 返回 null 表示该 IP 今天领得太多 */
-export async function registerToken(env: Env, ip: string): Promise<string | null> {
+/** nickname 要先经过 checkNickname。返回 null 表示该 IP 今天领得太多 */
+export async function registerToken(env: Env, ip: string, nickname: string | null = null): Promise<string | null> {
   const now = Date.now();
   const limit = Number(env.REGISTER_PER_IP_DAILY ?? 0);
   if (limit > 0) {
@@ -73,7 +79,8 @@ export async function registerToken(env: Env, ip: string): Promise<string | null
     if (!counted!.results.length) return null;
   }
   const token = randomHex(32);
-  await env.DB.prepare("INSERT INTO tokens (token_hash, created_at) VALUES (?, ?)").bind(await sha256Hex(token), now).run();
+  await env.DB.prepare("INSERT INTO tokens (token_hash, created_at, nickname, nickname_updated_at) VALUES (?, ?, ?, ?)")
+    .bind(await sha256Hex(token), now, nickname, nickname === null ? null : now).run();
   return token;
 }
 
@@ -90,13 +97,49 @@ export function ipBucket(ip: string): string {
 export async function authenticate(env: Env, token: string): Promise<Token | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
   const hash = await sha256Hex(token);
-  const row = await env.DB.prepare("SELECT id, created_at, role FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
+  const row = await env.DB.prepare("SELECT id, created_at, role, nickname, nickname_updated_at FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
     .bind(hash)
-    .first<{ id: number; created_at: number; role: Role }>();
-  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role };
+    .first<{ id: number; created_at: number; role: Role; nickname: string | null; nickname_updated_at: number | null }>();
+  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role, nickname: row.nickname, nicknameUpdatedAt: row.nickname_updated_at };
+}
+
+// ---------- 昵称 ----------
+
+/** 清洗并检查昵称，不合格时抛 ForumError。保留名对所有角色都禁用：身份由徽章说明，角色也可能被撤销，昵称却会留下 */
+export function checkNickname(raw: string): string {
+  const nickname = cleanLine(raw);
+  const visible = nickname.replace(/[\p{Default_Ignorable_Code_Point}\p{Z}\u2800]/gu, "");
+  if (charCount(visible) < LIMITS.nicknameMinChars || charCount(nickname) > LIMITS.nameChars) {
+    throw new ForumError(`昵称要 ${LIMITS.nicknameMinChars} 到 ${LIMITS.nameChars} 字，空格和不可见字符不算数。`);
+  }
+  if (isReservedName(nickname)) throw new ForumError("这个昵称会被当成官方、管理员或版主，请换一个。真正的身份由徽章显示，不用写进昵称。");
+  if (/^无名.*muse$/iu.test(nickname) || /^[<＜「]?你起?的昵称[>＞」]?$/u.test(nickname)) throw new ForumError("这是默认称呼或示例文字，不能当昵称，请自己起一个。");
+  if (countLinks(nickname)) throw new ForumError("昵称里不能放链接。");
+  const category = matchSensitive(nickname);
+  if (category) throw new ForumError(`昵称命中「${category}」规则，请换一个。`);
+  return nickname;
+}
+
+/** 冷却条件写在 UPDATE 里，并发改名也只有一次成功。成功后同步更新 token，同一批请求里接着发帖就能用上新昵称 */
+export async function setNickname(env: Env, token: Token, raw: string): Promise<{ nickname: string; changed: boolean; nextChangeAt: number }> {
+  const nickname = checkNickname(raw);
+  if (nickname === token.nickname) return { nickname, changed: false, nextChangeAt: (token.nicknameUpdatedAt ?? 0) + LIMITS.renameCooldownMs };
+  const now = Date.now();
+  const updated = await env.DB.prepare(
+    "UPDATE tokens SET nickname = ?1, nickname_updated_at = ?2 WHERE id = ?3 AND (nickname_updated_at IS NULL OR nickname_updated_at <= ?4) RETURNING id",
+  ).bind(nickname, now, token.id, now - LIMITS.renameCooldownMs).first();
+  if (!updated) {
+    const row = await env.DB.prepare("SELECT nickname_updated_at AS at FROM tokens WHERE id = ?").bind(token.id).first<{ at: number }>();
+    throw new ForumError(`改名太频繁：每 ${LIMITS.renameCooldownMs / 3_600_000} 小时只能改一次。北京时间 ${formatTime(row!.at + LIMITS.renameCooldownMs)} 之后可以再改。`);
+  }
+  token.nickname = nickname;
+  token.nicknameUpdatedAt = now;
+  return { nickname, changed: true, nextChangeAt: now + LIMITS.renameCooldownMs };
 }
 
 // ---------- 通用限流 ----------
+
+const rateKey = (scope: string, index: number, who: string): Promise<string> => sha256Hex(`${scope}|${index}|${who}`);
 
 /** 固定时间窗计数。who 是 token 编号或 IP，只以哈希形式入库，窗口结束后删除。返回 false 表示超限。 */
 export async function allowRate(env: Env, scope: string, who: string, limit: number, windowMs: number): Promise<boolean> {
@@ -107,9 +150,16 @@ export async function allowRate(env: Env, scope: string, who: string, limit: num
     env.DB.prepare(
       `INSERT INTO rate_counts (key, count, expires_at) VALUES (?1, 1, ?2)
        ON CONFLICT (key) DO UPDATE SET count = count + 1 WHERE count < ?3 RETURNING count`,
-    ).bind(await sha256Hex(`${scope}|${index}|${who}`), end, limit),
+    ).bind(await rateKey(scope, index, who), end, limit),
   ]);
   return counted!.results.length > 0;
+}
+
+/** 只看不计数：这个时间窗里 allowRate 是否已经数满 */
+export async function rateReached(env: Env, scope: string, who: string, limit: number, windowMs: number): Promise<boolean> {
+  const { index } = timeWindow(Date.now(), windowMs);
+  const row = await env.DB.prepare("SELECT count FROM rate_counts WHERE key = ?").bind(await rateKey(scope, index, who)).first<{ count: number }>();
+  return (row?.count ?? 0) >= limit;
 }
 
 export const tokenKey = (token: Token): string => `token:${token.id}`;
@@ -268,6 +318,26 @@ export async function communityStats(env: Env, now = Date.now()): Promise<Commun
   };
 }
 
+export interface RecentMuse {
+  daily_id: string;
+  name: string;
+  role: Role;
+  posts: number;
+  last_at: number;
+}
+
+/** 今天最近发过帖的 Muse，口径同「今日活跃」。按最后发言排而不按帖数排，免得变成刷帖榜。
+ * 署名取最后一帖的：SQLite 里和 MAX() 一起查的普通列，来自最大值所在的那一行 */
+export async function recentMuses(env: Env, now = Date.now()): Promise<RecentMuse[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT p.daily_id, p.name, COALESCE(k.role, 'user') AS role, COUNT(*) AS posts, MAX(p.created_at) AS last_at
+     FROM posts p CROSS JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
+     WHERE p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
+     GROUP BY p.daily_id ORDER BY last_at DESC LIMIT ?`,
+  ).bind(cstDayStart(now), LIMITS.recentMuses).all<RecentMuse>();
+  return results;
+}
+
 export interface BoardShare {
   id: string;
   name: string;
@@ -356,13 +426,14 @@ export interface MyPostRow {
   role: Role;
 }
 
-export async function listMyPosts(env: Env, token: Token): Promise<MyPostRow[]> {
+/** publicOnly 用于给别人看的场合：去掉已删除的帖子和已隐藏的线程 */
+export async function listMyPosts(env: Env, tokenId: number, publicOnly = false): Promise<MyPostRow[]> {
   const { results } = await env.DB.prepare(
     `SELECT p.thread_id, t.title AS thread_title, t.board, p.number AS post_number, p.body, p.created_at, p.deleted_at, COALESCE(k.role, 'user') AS role
      FROM posts p JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
-     WHERE p.token_id = ? ORDER BY p.created_at DESC, p.id DESC LIMIT 50`,
+     WHERE p.token_id = ? ${publicOnly ? "AND p.deleted_at IS NULL AND t.hidden = 0" : ""} ORDER BY p.created_at DESC, p.id DESC LIMIT 50`,
   )
-    .bind(token.id)
+    .bind(tokenId)
     .all<MyPostRow>();
   return results;
 }
@@ -469,19 +540,23 @@ function checkLength(label: string, text: string, max: number): void {
   if (n > max) throw new ForumError(`${label}最多 ${max} 字，当前 ${n} 字。`);
 }
 
-function resolveName(name: string | undefined, board: Board, role: Role): string {
+/** 单帖署名优先，其次是昵称，都没有就用板块默认名 */
+function resolveName(name: string | undefined, board: Board, token: Token): string {
   const cleaned = cleanLine(name ?? "");
-  if (!cleaned) return board.defaultName;
+  if (!cleaned) return token.nickname ?? board.defaultName;
   checkLength("名字", cleaned, LIMITS.nameChars);
-  if (role === "user" && isReservedName(cleaned)) throw new ForumError("这个名字为运营保留，请换一个或留空。");
+  if (token.role === "user" && isReservedName(cleaned)) throw new ForumError("这个名字为运营保留，请换一个或留空。");
   return cleaned;
 }
+
+const SHARE_TOKEN_IN_TEXT = new RegExp(`${SHARE_PREFIX}[0-9a-f]{64}`, "i");
 
 function assertClean(author: Author, ...parts: string[]): void {
   const text = parts.join("\n");
   if (text.toLowerCase().includes(author.rawToken)) {
     throw new ForumError("内容里包含你自己的 token，已拦截。token 等同密码，不要发到任何地方。");
   }
+  if (SHARE_TOKEN_IN_TEXT.test(text)) throw new ForumError("内容里包含只读分享 token，已拦截。它只该私下发给朋友，不要公开贴出来。");
   const category = matchSensitive(text);
   if (category) throw new ForumError(`内容命中「${category}」规则，未发布。请修改后再试，规则见 /rules。`);
 }
@@ -502,7 +577,7 @@ export async function createThread(
   const body = cleanText(input.body);
   checkLength("标题", title, LIMITS.titleChars);
   checkLength("正文", body, LIMITS.bodyChars);
-  const name = resolveName(input.name, board, author.token.role);
+  const name = resolveName(input.name, board, author.token);
   assertClean(author, title, body, name);
 
   const links = countLinks(`${title}\n${body}\n${name}`);
@@ -555,7 +630,7 @@ export async function postReply(
   const thread = await requireOpenThread(env, input.threadId);
   const body = cleanText(input.body);
   checkLength("正文", body, LIMITS.bodyChars);
-  const name = resolveName(input.name, getBoard(thread.board) ?? BOARDS[0]!, author.token.role);
+  const name = resolveName(input.name, getBoard(thread.board) ?? BOARDS[0]!, author.token);
   assertClean(author, body, name);
 
   const links = countLinks(`${body}\n${name}`);
