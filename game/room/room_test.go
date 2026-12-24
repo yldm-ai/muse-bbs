@@ -113,21 +113,22 @@ func TestSafePath(t *testing.T) {
 func TestSeatAndBubbleClearance(t *testing.T) {
 	check := func(r Room) {
 		t.Helper()
-		hw := r.headWidth() / 2
+		hw := r.museBubbleW() / 2
 		for i := range r.Seats {
 			x, y := r.Seat(i)
-			top := r.headTop(y)
+			top := r.museTop(y)
+			foot := r.museFootY(y)
 			base, tail := r.bubbleBase(i)
-			if x < hw || x+hw > r.W || y+11*r.scale() >= r.plaqueY() || r.plaqueY()+44 > r.H {
-				t.Errorf("%s seat %d or plaque does not fit %+v (x=%.1f y=%.1f plaque=%.1f)", r.ID, i, r, x, y, r.plaqueY())
+			if x < hw || x+hw > r.W || foot+3*r.scale() >= r.plaqueY() || r.plaqueY()+44 > r.H {
+				t.Errorf("%s seat %d or plaque does not fit %+v (x=%.1f y=%.1f foot=%.1f plaque=%.1f)", r.ID, i, r, x, y, foot, r.plaqueY())
 			}
 			if base < 36 || base+tail > top-1 {
 				t.Errorf("%s seat %d bubble or tail does not fit %+v (base=%.1f tail=%.1f top=%.1f)", r.ID, i, r, base, tail, top)
 			}
 			for j := range r.Seats {
 				_, v := r.Seat(j)
-				if base > r.headTop(v)-2 {
-					t.Errorf("%s bubble %d overlaps seat %d (base=%.1f otherTop=%.1f)", r.ID, i, j, base, r.headTop(v))
+				if base > r.museTop(v)-2 {
+					t.Errorf("%s bubble %d overlaps seat %d (base=%.1f otherTop=%.1f)", r.ID, i, j, base, r.museTop(v))
 				}
 			}
 		}

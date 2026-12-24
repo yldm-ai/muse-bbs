@@ -43,7 +43,7 @@ func Root(cx *core.Scope) core.Node {
 		for i, v := range nods {
 			beat := time.Duration(1400+i*380) * time.Millisecond
 			run := cx.StartAnimation(core.Loop(core.Sequence(
-				core.Timing(v, -1.5, core.TimingConfig{Duration: beat, Easing: core.BezierEasing(core.EaseInOut)}),
+				core.Timing(v, -1.2, core.TimingConfig{Duration: beat, Easing: core.BezierEasing(core.EaseInOut)}),
 				core.Timing(v, 0, core.TimingConfig{Duration: beat, Easing: core.BezierEasing(core.EaseInOut)}),
 			), 0), nil)
 			cx.Cleanup(func() { run.Stop(); v.Set(0) })
@@ -292,11 +292,51 @@ func (t table) Render(cx *core.Scope) core.Node {
 		label += fmt.Sprintf("，%d 只站着", more)
 	}
 	nodes := core.Group{link{Path: a.URL, Label: label + "，进板块", TestID: "area:" + a.ID, Open: t.Open, Style: cover, Children: []core.Node{t.sign(count)}}}
-	headW := r.headWidth()
+	k := r.museScale()
 	mid := float32(r.Seats-1) / 2
+	// Sort occupied seats back-to-front by Y so front characters naturally overlap back ones,
+	// and central tables layer accurately between back and front seats.
+	seatOrder := make([]int, len(t.Seats))
+	seatY := make([]float32, len(t.Seats))
 	for i, s := range t.Seats {
+		seatOrder[i] = i
+		_, seatY[i] = r.Seat(s.Seat)
+	}
+	for i := 0; i < len(seatOrder); i++ {
+		for j := i + 1; j < len(seatOrder); j++ {
+			if seatY[seatOrder[j]] < seatY[seatOrder[i]] {
+				seatOrder[i], seatOrder[j] = seatOrder[j], seatOrder[i]
+			}
+		}
+	}
+	tableY, hasTable := midTableThreshold(r)
+	tableDrawn := false
+	emitTable := func() {
+		if !hasTable || tableDrawn {
+			return
+		}
+		tableDrawn = true
+		ts := cover
+		ts.PointerEvents = core.PointerEventsNone
+		nodes = append(nodes, core.Canvas{Style: ts, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) {
+			brush{d, t.Dark}.furnishTable(r)
+		}})
+	}
+
+	// Generous character canvas in 230x190 SVG space so spark tips, bottom-left tails, legs, and compact props never clip.
+	const (
+		svgMinX = float32(16)
+		svgMinY = float32(-8)
+		svgW    = float32(190)
+		svgH    = float32(200)
+	)
+	for _, i := range seatOrder {
+		if hasTable && !tableDrawn && seatY[i] > tableY {
+			emitTable()
+		}
+		s := t.Seats[i]
 		x, y := r.Seat(s.Seat)
-		top := r.headTop(y)
+		hitL, hitT, hitW, hitH := r.museHitRect(x, y)
 		// Subtle gaze toward table center makes conversations feel natural.
 		lookDir := float32(0)
 		if float32(s.Seat) < mid {
@@ -304,23 +344,30 @@ func (t table) Render(cx *core.Scope) core.Node {
 		} else if float32(s.Seat) > mid {
 			lookDir = -1
 		}
-		head := frame(0, 0, headW, headW)
-		head.Animated = &core.AnimatedStyle{TranslateY: t.Nods[(t.Index+s.Seat)%2]}
-		hitH := headW + 22*r.scale()
+		// Position the unified character canvas relative to the hit box so the whole bubble body + limbs bob gently together.
+		canvasBox := frame((svgMinX-24)*k, svgMinY*k, svgW*k, svgH*k)
+		canvasBox.Animated = &core.AnimatedStyle{TranslateY: t.Nods[(t.Index+s.Seat)%2]}
+		canvasBox.PointerEvents = core.PointerEventsNone
+		seatIdx := s.Seat
+		look := s.Look
 		nodes = append(nodes, link{Path: s.URL, Label: fmt.Sprintf("%s，ID %s，看帖子", s.Name, s.DailyID), TestID: "seat:" + s.DailyID, Open: t.Open,
-			Style: frame(x-headW/2, top, headW, hitH), Point: point(i),
-			Children: []core.Node{core.View{Style: head, Children: []core.Node{
-				core.Canvas{Style: cover, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) { brush{d, t.Dark}.head(s.Look, headW, lookDir) }},
+			Style: frame(hitL, hitT, hitW, hitH), Point: point(i),
+			Children: []core.Node{core.View{Style: canvasBox, Children: []core.Node{
+				core.Canvas{Style: cover, ElementsHidden: true, Draw: func(d *core.Drawing, _ core.Size) {
+					brush{d, t.Dark}.museCharacter(look, k, svgMinX, svgMinY, r.ID, seatIdx, lookDir)
+				}},
 			}}},
 		})
 		// Keep the speech link immediately after its speaker in tab order.
+		idx := i
 		nodes = append(nodes, core.Dynamic(func(*core.Scope) core.Node {
-			if speaker.Get() != i {
+			if speaker.Get() != idx {
 				return core.Group{}
 			}
-			return t.bubble(s, point(i), func() bool { return pointed.Get() == i })
+			return t.bubble(s, point(idx), func() bool { return pointed.Get() == idx })
 		}))
 	}
+	emitTable()
 	if a.Topic != nil {
 		// Quiet receding caption slip tucked cleanly beneath the small nameplate.
 		style := frame(4, r.plaqueY()+23, r.W-8, 19)

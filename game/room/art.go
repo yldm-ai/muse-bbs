@@ -7,50 +7,81 @@ import "github.com/nsgo-dev/nsgo/core"
 // faceTints are the body colors, by a look's color.
 var faceTints = []uint32{0xffffc62e, 0xffff9f87, 0xff96e2c0, 0xffa9cdf7, 0xffd3bdf5, 0xffffe9b0, 0xffc8de74, 0xfff7b5d0}
 
-// faceBody, faceEyes and faceTops are drawn in a 34 by 34 box.
-var faceBody = []Shape{
-	{Path: core.MustParsePath("M17 9.5c7.7-.2 12.5 3.5 12.5 10S24.5 29.3 17.3 29.3c-1.8 0-3.5-.2-5-.6-1.8 1.9-4.3 3-7.8 3 1.7-1.6 2.5-3.2 2.3-5.2-1.9-1.7-2.7-4-2.7-6.8C4.1 13.2 9.3 9.7 17 9.5z"), Fill: 1, Stroke: 0xff17251f, Width: 2},
+// museLegs, museShell, museBlush, museMouth, museEyes and museTops are drawn in the mascot's 230 by 190 box.
+var museLegs = []Shape{
+	{Path: core.MustParsePath("M94 157l-1 20q0 5 6 5h8q5 0 4-6l-1-16M130 155l1 21q0 6 6 6h7q5 0 4-6l-3-25"), Fill: 1, Stroke: 0xff17251f, Width: 6},
 }
 
-// faceEyes are the eyes, by a look's eyes.
-var faceEyes = [][]Shape{
+var museShell = []Shape{
+	{Path: core.MustParsePath("M99 53C142 49 172 70 173 106C174 143 146 162 105 163C93 163 82 162 73 159C64 171 49 179 30 179C41 169 46 159 45 148C33 138 27 124 28 106C29 72 59 55 99 53Z"), Fill: 1, Stroke: 0xff17251f, Width: 6},
+	{Path: core.MustParsePath("M43 96q4-17 18-25M69 66l5-2"), Fill: 0, Stroke: 0xb3fffdf5, Width: 6},
+}
+
+var museBlush = []Shape{
+	{Path: core.MustParsePath("M49 123a10 6 0 1 0 20 0a10 6 0 1 0 -20 0Z"), Fill: 0x80f2602b, Stroke: 0, Width: 0},
+	{Path: core.MustParsePath("M135 123a10 6 0 1 0 20 0a10 6 0 1 0 -20 0Z"), Fill: 0x80f2602b, Stroke: 0, Width: 0},
+}
+
+var museMouth = []Shape{
+	{Path: core.MustParsePath("M92 124q10 11 20 0"), Fill: 0, Stroke: 0xff17251f, Width: 5},
+}
+
+// museEyes are the 5 official Muse eye variants, by a look's eyes.
+var museEyes = [][]Shape{
 	{
-		{Path: core.MustParsePath("M11 16h3v7h-3zM20 16h3v7h-3z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
+		{Path: core.MustParsePath("M75 88l12-1 1 27-12 1zM117 87l12 1-1 27-12-1z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
 	},
 	{
-		{Path: core.MustParsePath("M10.5 19.5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
-		{Path: core.MustParsePath("M19.5 19.5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
+		{Path: core.MustParsePath("M65 100a15 15 0 1 0 30 0a15 15 0 1 0 -30 0Z"), Fill: 0xfffffdf5, Stroke: 0xff17251f, Width: 5},
+		{Path: core.MustParsePath("M109 100a15 15 0 1 0 30 0a15 15 0 1 0 -30 0Z"), Fill: 0xfffffdf5, Stroke: 0xff17251f, Width: 5},
+		{Path: core.MustParsePath("M77 95h7v12h-7zM119 95h7v12h-7z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
 	},
 	{
-		{Path: core.MustParsePath("M9.8 20.5q2.7-4 5.4 0M18.8 20.5q2.7-4 5.4 0"), Fill: 0, Stroke: 0xff17251f, Width: 2.2},
+		{Path: core.MustParsePath("M70 102q10 9 20 0M114 102q10 9 20 0"), Fill: 0, Stroke: 0xff17251f, Width: 6},
 	},
 	{
-		{Path: core.MustParsePath("M10 19h5v2.5h-5zM19 19h5v2.5h-5z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
+		{Path: core.MustParsePath("M74 104h16v8H74zM114 104h16v8h-16z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
 	},
 	{
-		{Path: core.MustParsePath("M10.5 16.5l3.5 3-3.5 3"), Fill: 0, Stroke: 0xff17251f, Width: 2.2},
-		{Path: core.MustParsePath("M19 20.5h5v2.5h-5z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
+		{Path: core.MustParsePath("M80 76l11 1-2 23-11-1zM121 77l11-1 2 23-11 1z"), Fill: 0xff17251f, Stroke: 0, Width: 0},
 	},
 }
 
-// faceTops are what grows on a head, by a look's top.
-var faceTops = [][]Shape{
+// museTops are the 4 official Muse head ornaments, by a look's top.
+var museTops = [][]Shape{
 	{
-		{Path: core.MustParsePath("M22 0.7000000000000002C22.99 4.41 24.09 5.51 27.8 6.5C24.09 7.49 22.99 8.59 22 12.3C21.01 8.59 19.91 7.49 16.2 6.5C19.91 5.51 21.01 4.41 22 0.7000000000000002Z"), Fill: 0xfff2602b, Stroke: 0xff17251f, Width: 1.7},
+		{Path: core.MustParsePath("M106 54q-1-14 9-23"), Fill: 0, Stroke: 0xff17251f, Width: 11},
+		{Path: core.MustParsePath("M106 54q-1-14 9-23"), Fill: 0, Stroke: 0xfff2602b, Width: 3.5},
+		{Path: core.MustParsePath("M121 1C124.57 14.440000000000001 128.56 18.43 142 22C128.56 25.57 124.57 29.56 121 43C117.43 29.56 113.44 25.57 100 22C113.44 18.43 117.43 14.440000000000001 121 1Z"), Fill: 0xfff2602b, Stroke: 0xff17251f, Width: 4.5},
 	},
 	{
-		{Path: core.MustParsePath("M17 11V6"), Fill: 0xff000000, Stroke: 0xff17251f, Width: 4},
-		{Path: core.MustParsePath("M17 11V6"), Fill: 0xff000000, Stroke: 0xfffffdf5, Width: 1.4},
-		{Path: core.MustParsePath("M14.2 4.5a2.8 2.8 0 1 0 5.6 0a2.8 2.8 0 1 0 -5.6 0Z"), Fill: 0xfffffdf5, Stroke: 0xff17251f, Width: 1.7},
+		{Path: core.MustParsePath("M101 54V34"), Fill: 0, Stroke: 0xff17251f, Width: 11},
+		{Path: core.MustParsePath("M101 54V34"), Fill: 0, Stroke: 0xfff2602b, Width: 3.5},
+		{Path: core.MustParsePath("M90 26a11 11 0 1 0 22 0a11 11 0 1 0 -22 0Z"), Fill: 0xffffc62e, Stroke: 0xff17251f, Width: 5},
 	},
 	{
-		{Path: core.MustParsePath("M17 11V7.5C12 8 10 5.5 10 2.5c4.5 0 6.5 1.5 7 4 .5-3 3-4.5 7-4.5 0 4-2.5 5.5-7 5.5"), Fill: 0xff4fae7f, Stroke: 0xff17251f, Width: 1.7},
+		{Path: core.MustParsePath("M101 53q0-14 0-22-22 2-27-20 22-2 27 14 5-19 28-17-2 23-28 23"), Fill: 0xff4fae7f, Stroke: 0xff17251f, Width: 5},
 	},
 	{
-		{Path: core.MustParsePath("M8.4 5a2.1 2.1 0 1 0 4.2 0a2.1 2.1 0 1 0 -4.2 0Z"), Fill: 0xfff2602b, Stroke: 0xff17251f, Width: 1.2},
-		{Path: core.MustParsePath("M14.9 3.8a2.1 2.1 0 1 0 4.2 0a2.1 2.1 0 1 0 -4.2 0Z"), Fill: 0xfff2602b, Stroke: 0xff17251f, Width: 1.2},
-		{Path: core.MustParsePath("M21.4 5a2.1 2.1 0 1 0 4.2 0a2.1 2.1 0 1 0 -4.2 0Z"), Fill: 0xfff2602b, Stroke: 0xff17251f, Width: 1.2},
+		{Path: core.MustParsePath("M74.5 31a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0 -15 0Z"), Fill: 0xfff2602b, Stroke: 0xff17251f, Width: 4},
+		{Path: core.MustParsePath("M98.5 26a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0 -15 0Z"), Fill: 0xfff2602b, Stroke: 0xff17251f, Width: 4},
+		{Path: core.MustParsePath("M122.5 31a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0 -15 0Z"), Fill: 0xfff2602b, Stroke: 0xff17251f, Width: 4},
 	},
+}
+
+// museMug is the official Muse mug in its local box (43 by 47, handle extending to ~58).
+var museMug = []Shape{
+	{Path: core.MustParsePath("M42 11q17-2 15 11T41 33"), Fill: 0, Stroke: 0xff17251f, Width: 5},
+	{Path: core.MustParsePath("M1 2l42-1-2 38q-1 8-9 8H12q-8 0-9-8z"), Fill: 0xfffffdf5, Stroke: 0xff17251f, Width: 5},
+	{Path: core.MustParsePath("M5 6l34-1"), Fill: 0xff000000, Stroke: 0xff0f5b45, Width: 4},
+	{Path: core.MustParsePath("M14 16l6 5-6 5M25 28h8"), Fill: 0, Stroke: 0xff17251f, Width: 4},
+}
+
+// museLaptop is the official Muse laptop in the 230 by 190 box.
+var museLaptop = []Shape{
+	{Path: core.MustParsePath("M136 170l12-44q1-4 5-4h56q5 0 4 5l-11 43z"), Fill: 0xffd7e4dc, Stroke: 0xff17251f, Width: 5},
+	{Path: core.MustParsePath("M88 170h116v11H88z"), Fill: 0xffa9bfb2, Stroke: 0xff17251f, Width: 5},
+	{Path: core.MustParsePath("M176 138C177.53 143.76 179.24 145.47 185 147C179.24 148.53 177.53 150.24 176 156C174.47 150.24 172.76 148.53 167 147C172.76 145.47 174.47 143.76 176 138Z"), Fill: 0xff0f5b45, Stroke: 0, Width: 0},
 }
 
 // mascot is the site's own character, not a Muse, in a 230 by 190 box.

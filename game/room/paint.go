@@ -153,7 +153,7 @@ func (r Room) Seat(i int) (x, y float32) {
 	case "roast":
 		// Asymmetric lounge: 3 seats on the deep-sage sofa (left-center), plus terracotta accent armchair & mustard pouf.
 		if r.Seats == 5 {
-			offsetsX := []float32{-1.92, -1.04, -.16, 1.00, 1.84}
+			offsetsX := []float32{-1.98, -1.04, -.10, .94, 1.88}
 			offsetsY := []float32{-3, -3, -3, 3, 12}
 			x = r.W/2 + offsetsX[i]*r.Step
 			y = r.Base + offsetsY[i]
@@ -186,12 +186,12 @@ func (r Room) Seat(i int) (x, y float32) {
 		// Genuine round-table horseshoe cluster wrapping around the ash tea table.
 		if r.Seats == 5 {
 			offsetsX := []float32{-1.74, -.92, 0, .92, 1.74}
-			offsetsY := []float32{15, -7, -14, -7, 15}
+			offsetsY := []float32{16, -9, -18, -9, 16}
 			x = r.W/2 + offsetsX[i]*r.Step
 			y = r.Base + offsetsY[i]
 		} else {
 			offsetsX := []float32{-1.08, 0, 1.08}
-			offsetsY := []float32{12, -10, 12}
+			offsetsY := []float32{12, -15, 12}
 			x = r.W/2 + offsetsX[i]*r.Step
 			y = r.Base + offsetsY[i]
 		}
@@ -208,12 +208,12 @@ func (r Room) Seat(i int) (x, y float32) {
 	case "chat":
 		if r.Seats == 5 {
 			offsetsX := []float32{-1.74, -.88, 0, .88, 1.74}
-			offsetsY := []float32{10, -6, 6, -6, 10}
+			offsetsY := []float32{10, -6, -10, -6, 10}
 			x = r.W/2 + offsetsX[i]*r.Step
 			y = r.Base + offsetsY[i]
 		} else {
 			offsetsX := []float32{-1.0, 0, 1.0}
-			offsetsY := []float32{7, -6, 7}
+			offsetsY := []float32{7, -8, 7}
 			x = r.W/2 + offsetsX[i]*r.Step
 			y = r.Base + offsetsY[i]
 		}
@@ -227,14 +227,31 @@ func (r Room) scale() float32 {
 	return base * r.Depth
 }
 
-// headWidth returns a cute, lively, well-proportioned head width (~40-42px on desktop,
-// noticeably fuller and more expressive than round 3's 34px while cleaner than v2's 48px bobblehead).
-func (r Room) headWidth() float32 {
-	return min(r.Step*.94, 38.5*r.scale())
+// museBubbleW returns the CSS-point width of a seated Muse's speech-bubble body (145 SVG units in src/muse.ts).
+// Keeps colleagues just slightly smaller than Mascot Mosi behind the bar (~41.6pt) with clean clearance on 5-seat tables.
+func (r Room) museBubbleW() float32 {
+	return min(r.Step*.80, 36.5*r.scale())
 }
 
-// headTop anchors the head chin (0.862 of headWidth) snugly onto the shoulders at every scale and depth.
-func (r Room) headTop(y float32) float32 { return y - 10.5*r.scale() - .862*r.headWidth() }
+// museScale returns CSS points per SVG unit in the 230x190 Muse coordinate space.
+func (r Room) museScale() float32 { return r.museBubbleW() / 145.0 }
+
+// museFootY places the character's stubby feet (y=182 in SVG space) onto the seat or floor cushion surface.
+func (r Room) museFootY(y float32) float32 {
+	if r.ID == "chat" {
+		return y + 6.2*r.scale()
+	}
+	return y + 7.5*r.scale()
+}
+
+// museTop returns the top edge (y=0 in SVG space, spark tip at y=1) for a seated Muse at seat y.
+func (r Room) museTop(y float32) float32 { return r.museFootY(y) - 182.0*r.museScale() }
+
+// museHitRect returns the clickable link bounds (left, top, width, height) covering the speech-bubble body, top ornament, and legs.
+func (r Room) museHitRect(x, y float32) (float32, float32, float32, float32) {
+	k := r.museScale()
+	return x - 76.5*k, r.museTop(y), 153.0 * k, 186.0 * k
+}
 
 func (r Room) plaqueY() float32 {
 	lowest := r.Base
@@ -254,14 +271,14 @@ func (r Room) plaqueY() float32 {
 	return py
 }
 
-// Keep the speech bubble comfortably above all heads in the zone, extending just the small tail down to the speaker.
+// Keep the speech bubble comfortably above all characters in the zone, extending just the small tail down to the speaker.
 func (r Room) bubbleBase(i int) (float32, float32) {
 	_, y := r.Seat(i)
-	top := r.headTop(y)
+	top := r.museTop(y)
 	base := top - 6
 	for j := range r.Seats {
 		_, other := r.Seat(j)
-		base = min(base, r.headTop(other)-3.5)
+		base = min(base, r.museTop(other)-3.5)
 	}
 	if base < 36 {
 		base = 36
@@ -402,134 +419,146 @@ func (b brush) steam(x, y, s float32) {
 	b.Restore()
 }
 
-// museColor preserves the cheerful, vibrant mascot colors with only minimal atmospheric harmony so characters never look pale or ghostly.
+// museColor preserves the exact brand colors in daylight and applies gentle night-room harmony matching Mascot Mosi.
 func (b brush) museColor(idx int) uint32 {
 	raw := at(faceTints, idx) & 0xffffff
 	if b.dark {
 		return mixRGB(raw, 0x26322b, .09)
 	}
-	return mixRGB(raw, 0xfff8e6, .04)
+	return raw
 }
 
-// head draws a lively, charming, mascot-coherent Muse head with crisp warm-forest outlines and soft 3D form light.
-func (b brush) head(l Look, width float32, lookDir float32) {
-	baseHex := b.museColor(l.Color)
-	current := core.RGB(baseHex)
-	softInk := b.softInkColor()
-	b.Save().Scale(width/38, width/38)
-	// Top accessory with crisp warm-forest outline.
-	drawSoftShapes(b.Drawing, at(faceTops, l.Top), 0, 0, 38, 34, current, softInk, .78, b.dark)
-	// Speech-bubble head silhouette with balanced warm-forest outline (~1.55px effective).
-	drawSoftShapes(b.Drawing, faceBody, 0, 0, 38, 34, current, softInk, .74, b.dark)
-	// Soft 3D form light & warm chin shade clipped inside the head silhouette.
-	b.Save().Scale(38.0/34, 38.0/34).ClipPath(faceBody[0].Path, core.NonZero)
-	b.pool(11.5, 13, 14, 10, 0xfffef4, b.toneAlpha(.30, .18))
-	b.pool(21.5, 29.5, 16, 9, b.tone(0x6b4d35, 0x101915), b.toneAlpha(.20, .28))
-	b.Restore()
-	// Cheerful specular gloss matching Mascot Mosi's charm.
-	b.lineAlpha(10.2, 17.0, 13.0, 14.6, 1.7, 0xfffef8, b.toneAlpha(.75, .42))
-	b.ovalAlpha(15.5, 13.6, .85, .75, 0xfffef8, b.toneAlpha(.72, .38))
-	// Expressive eyes shifted very subtly toward table center.
-	b.Save().Translate(lookDir*.95, 0)
-	drawSoftShapes(b.Drawing, at(faceEyes, l.Eyes), 0, 0, 38, 34, current, softInk, .84, b.dark)
-	// Warm rosy blush & cheerful smile.
-	b.ovalAlpha(10.4, 26.6, 2.5, 1.3, 0xed7452, b.toneAlpha(.48, .36))
-	b.ovalAlpha(28.0, 26.6, 2.5, 1.3, 0xed7452, b.toneAlpha(.48, .36))
-	b.SetStrokeColor(softInk).SetLineWidth(1.35).BeginPath().MoveTo(17.4, 25.8).QuadTo(19.2, 27.8, 21.0, 25.8).Stroke()
-	b.Restore()
-	b.Restore()
+// seatShadow plants a soft grounded shadow on the seat surface beneath a seated Muse's stubby feet.
+func (b brush) seatShadow(x, y, s float32, id string) {
+	fy := y + 7.2*s
+	if id == "chat" {
+		fy = y + 5.8*s
+	}
+	b.contactShadow(x+1.5*s, fy, 13.5*s, 4.0*s)
 }
 
-// body draws a plump, expressive seated body with cozy proportions, tucked paws, and organic curved arms.
-func (b brush) body(x, y, s float32, l Look, id string, seatIdx, totalSeats int) {
-	b.Save().Translate(x, y).Scale(s, s)
-	c := b.museColor(l.Color)
-	shade := mixRGB(c, b.tone(0x5a4430, 0x101814), .24)
-	belly := mixRGB(c, 0xfff8e8, .58)
-	if b.dark {
-		belly = mixRGB(c, 0xdfd7c3, .38)
-	}
-	softInk := b.softInkColor()
-	inkHex := uint32(0x26342d)
-	if b.dark {
-		inkHex = 0x19231e
-	}
-
-	b.contactShadow(0, 6.8, 15.2, 4.8)
-
-	// Seated tucked feet/paws resting solidly on the seat.
-	for _, side := range []float32{-1, 1} {
-		fx := side * 6.4
-		fy := float32(6.4)
-		if id == "chat" {
-			fx = side * 7.8
-			fy = 5.4
-		} else if id == "general" || id == "help" {
-			fy = 7.4
+// drawMuseLayer draws shapes in the 230x190 Muse coordinate space with crisp brand ink and dark-mode harmony.
+func (b brush) drawMuseLayer(shapes []Shape, current, inkColor core.Color, strokeScale float32) {
+	b.SetLineCap(core.CapRound).SetLineJoin(core.JoinRound)
+	for _, s := range shapes {
+		moved := s.Matrix != [6]float32{}
+		if moved {
+			m := s.Matrix
+			b.Save().Transform(m[0], m[1], m[2], m[3], m[4], m[5])
 		}
-		b.oval(fx, fy+.4, 4.3, 3.0, inkHex)
-		b.oval(fx, fy, 3.2, 2.0, shade)
-		b.oval(fx-.35*side, fy-.5, 2.2, 1.2, c)
+		if s.Fill != 0 {
+			fill := pick(s.Fill, current)
+			if s.Fill == 0xff17251f {
+				fill = inkColor
+			} else if b.dark && s.Fill != 1 && (s.Fill>>24) == 0xff {
+				fill = core.RGB(mixRGB(s.Fill&0xffffff, 0x26322b, .10))
+			}
+			b.SetFillColor(fill).FillPath(s.Path, core.NonZero)
+		}
+		if s.Stroke != 0 {
+			stroke := pick(s.Stroke, current)
+			w := s.Width * strokeScale
+			if s.Stroke == 0xff17251f {
+				stroke = inkColor
+			} else if s.Stroke == 0xb3fffdf5 {
+				if b.dark {
+					stroke = core.RGBA(0xfffdf5, .48)
+				}
+				w = s.Width * .92
+			}
+			b.SetStrokeColor(stroke).SetLineWidth(w).StrokePath(s.Path)
+		}
+		if moved {
+			b.Restore()
+		}
+	}
+}
+
+// museCharacter draws a complete single-bubble Muse colleague in the exact 230x190 visual language of src/muse.ts:
+// stubby bottom legs, top emblem (spark / antenna / sprout / thinking dots), wide speech-bubble body with clear
+// bottom-left tail and milk-white highlight arc, cursor-proportioned eyes, ember blush, small smile, and short
+// Muse-style stubby arms holding board-appropriate props without blocking the face or tail.
+func (b brush) museCharacter(l Look, scale, originX, originY float32, boardID string, seatIdx int, lookDir float32) {
+	bodyHex := b.museColor(l.Color)
+	current := core.RGB(bodyHex)
+	inkColor := core.RGB(0x17251f)
+	if b.dark {
+		inkColor = core.RGB(0x131d18)
+	}
+	strokeScale := float32(.84)
+
+	b.Save().Translate(-originX*scale, -originY*scale).Scale(scale, scale).SetLineCap(core.CapRound).SetLineJoin(core.JoinRound)
+
+	// 1. Short stubby legs at bottom of bubble (behind the shell outline).
+	b.drawMuseLayer(museLegs, current, inkColor, strokeScale)
+
+	// 2. Top ornament behind the bubble crown so stems tuck cleanly into the outline.
+	b.drawMuseLayer(at(museTops, l.Top), current, inkColor, strokeScale)
+
+	// 3. Single flat speech-bubble body with clear bottom-left tail + milk-white upper-left highlight arc.
+	b.drawMuseLayer(museShell, current, inkColor, strokeScale)
+
+	// 4. Face (ember blush, official Muse eyes, small smile) with subtle gaze shift toward table center.
+	b.Save().Translate(lookDir*1.8, 0)
+	b.drawMuseLayer(museBlush, current, inkColor, strokeScale)
+	b.drawMuseLayer(at(museEyes, l.Eyes), current, inkColor, strokeScale)
+	b.drawMuseLayer(museMouth, current, inkColor, strokeScale)
+	b.Restore()
+
+	// Helper for Muse's double-stroked short rounded arm (thick ink outline + inner body color).
+	museLimb := func(x0, y0, cx, cy, x1, y1 float32) {
+		b.SetStrokeColor(inkColor).SetLineWidth(18.5 * strokeScale).BeginPath().MoveTo(x0, y0).QuadTo(cx, cy, x1, y1).Stroke()
+		b.SetStrokeColor(current).SetLineWidth(8.5 * strokeScale).BeginPath().MoveTo(x0, y0).QuadTo(cx, cy, x1, y1).Stroke()
 	}
 
-	// Plump pear-shaped torso with cozy proportions and balanced warm-forest outline.
-	b.SetFillColor(core.RGB(c)).SetStrokeColor(softInk).SetLineWidth(1.5)
-	b.BeginPath().
-		MoveTo(-8.6, -13.2).
-		CubicTo(-11.8, -7.0, -12.4, 2.0, -8.4, 6.2).
-		QuadTo(0, 8.4, 8.4, 6.2).
-		CubicTo(12.4, 2.0, 11.8, -7.0, 8.6, -13.2).
-		QuadTo(0, -15.6, -8.6, -13.2).
-		ClosePath().Fill().Stroke()
+	// 5. Board-specific prop & short Muse-style arm(s) tucked at lower-front-right (never covering face or bottom-left tail).
+	holdingBook := boardID == "skills" || boardID == "news"
+	holdingLaptop := boardID == "tech"
+	pose := (l.Color + l.Eyes + seatIdx) % 3
+	holdingCup := !holdingBook && !holdingLaptop && (boardID == "general" || pose == 0)
 
-	// Soft cream belly & subtle 3D rim light/shade.
-	b.oval(0, -2.5, 6.4, 6.6, belly)
-	b.pool(-3.8, -9.0, 7.0, 5.2, 0xfffef6, b.toneAlpha(.28, .14))
-	b.pool(5.2, 3.0, 8.0, 5.2, b.tone(0x5a4430, 0x0e1612), b.toneAlpha(.16, .24))
-	b.ovalAlpha(0, -12.8, 6.6, 2.2, b.tone(0x473626, 0x0c130f), .24)
-
-	holdingBook := id == "skills" || id == "news"
-	holdingLaptop := id == "tech"
-	holdingCup := !holdingBook && !holdingLaptop && (id == "general" || (l.Top+seatIdx)%2 == 0)
-
-	drawCurvedArm := func(side, endX, endY, ctrlX, ctrlY float32) {
-		sx, sy := side*9.4, float32(-8.2)
-		b.SetStrokeColor(softInk).SetLineWidth(6.2).BeginPath().MoveTo(sx, sy).QuadTo(ctrlX, ctrlY, endX, endY).Stroke()
-		b.SetStrokeColor(core.RGB(c)).SetLineWidth(3.6).BeginPath().MoveTo(sx, sy).QuadTo(ctrlX, ctrlY, endX, endY).Stroke()
-	}
-
-	if holdingBook {
-		cover := at([]uint32{0x2f5e4d, 0xa85d46, 0x4b6a7c, 0x917046}, l.Color)
-		b.Save().Translate(0, -1.2).Rotate(float32(seatIdx%2)*.07 - .035)
-		b.box(-8.8, -4.6, 17.6, 8.0, 1.6, cover)
-		b.SetFillColor(core.RGB(b.tone(0xfcf6e8, 0xd8d0bc))).BeginPath().
-			MoveTo(-7.6, -3.7).QuadTo(-3.8, -4.8, 0, -3.4).QuadTo(3.8, -4.8, 7.6, -3.7).
-			LineTo(7.6, 2.4).QuadTo(3.8, 1.3, 0, 2.6).QuadTo(-3.8, 1.3, -7.6, 2.4).ClosePath().Fill()
-		b.lineAlpha(0, -3.4, 0, 2.4, .85, 0x8b7e68, .75)
-		b.lineAlpha(-5.5, -1.7, -1.9, -1.7, .75, 0x9c8f7b, .65)
-		b.lineAlpha(1.9, -1.7, 5.5, -1.7, .75, 0x9c8f7b, .65)
+	switch {
+	case holdingLaptop:
+		b.Save().Translate(16, 37).Scale(.76, .76)
+		b.drawMuseLayer(museLaptop, current, inkColor, strokeScale)
 		b.Restore()
-		drawCurvedArm(-1, -7.2, -1.4, -10.8, -4.4)
-		drawCurvedArm(1, 7.2, -1.4, 10.8, -4.4)
-	} else if holdingLaptop {
-		b.box(-8.0, -4.8, 16.0, 7.4, 1.6, b.tone(0x46565e, 0x35434a))
-		b.box(-6.8, -3.8, 13.6, 5.0, .9, b.tone(0x223338, 0x1a272b))
-		b.line(-4.6, -1.9, 1.6, -1.9, .95, 0x7fd1b0)
-		b.line(-4.6, .0, 3.8, .0, .95, 0xe8ba63)
-		drawCurvedArm(-1, -6.5, -1.2, -10.4, -4.2)
-		drawCurvedArm(1, 6.5, -1.2, 10.4, -4.2)
-	} else if holdingCup {
-		cupColor := at([]uint32{0xf8f2e4, 0x5c8f7e, 0xebbf5a, 0xcf7a5e}, l.Color+seatIdx)
-		b.cup(0, 2.0, .82, cupColor)
-		drawCurvedArm(-1, -4.8, -1.6, -10.0, -4.2)
-		drawCurvedArm(1, 4.8, -1.6, 10.0, -4.2)
-	} else {
-		if seatIdx%2 == 0 {
-			drawCurvedArm(-1, -6.2, -1.2, -10.6, -4.6)
-			drawCurvedArm(1, 8.6, -3.8, 11.8, -6.2)
+		museLimb(106, 152, 114, 162, 124, 164)
+
+	case holdingBook:
+		cover := at([]uint32{0x0f5b45, 0xf2602b, 0x3b6978, 0xc7892e}, l.Color)
+		if b.dark {
+			cover = mixRGB(cover, 0x26322b, .14)
+		}
+		page := b.tone(0xfffdf5, 0xe3dfd2)
+		lineC := b.tone(0x52645a, 0x45544c)
+		b.Save().Translate(132, 154).Rotate(float32(seatIdx%2)*.05 - .025)
+		// Compact flat ink-outlined open book so both stubby feet and right blush stay clearly visible.
+		b.SetFillColor(core.RGB(cover)).SetStrokeColor(inkColor).SetLineWidth(5 * strokeScale).
+			BeginPath().RoundRect(-29, -13, 58, 26, 5).Fill().Stroke()
+		b.SetFillColor(core.RGB(page)).SetStrokeColor(inkColor).SetLineWidth(3.5 * strokeScale).
+			BeginPath().MoveTo(-25, -10).QuadTo(-12, -14, 0, -9).QuadTo(12, -14, 25, -10).
+			LineTo(25, 9).QuadTo(12, 5, 0, 10).QuadTo(-12, 5, -25, 9).ClosePath().Fill().Stroke()
+		b.SetStrokeColor(inkColor).SetLineWidth(3.2 * strokeScale).BeginPath().MoveTo(0, -9).LineTo(0, 10).Stroke()
+		b.SetStrokeColor(core.RGB(lineC)).SetLineWidth(3.0 * strokeScale)
+		b.BeginPath().MoveTo(-18, -3.5).LineTo(-5.5, -3.5).MoveTo(-18, 3).LineTo(-7.5, 3).Stroke()
+		b.BeginPath().MoveTo(5.5, -3.5).LineTo(18, -3.5).MoveTo(7.5, 3).LineTo(17, 3).Stroke()
+		b.Restore()
+		museLimb(93, 149, 97, 157, 104, 155)
+		museLimb(169, 148, 166, 156, 159, 155)
+
+	case holdingCup:
+		b.Save().Translate(146, 134).Scale(.72, .72)
+		b.drawMuseLayer(museMug, current, inkColor, strokeScale)
+		b.Restore()
+		museLimb(137, 152, 145, 160, 153, 153)
+
+	default:
+		if pose == 1 {
+			// Compact Muse-style waving arm with clean clearance from right-side neighbors.
+			museLimb(162, 118, 174, 110, 176, 90)
 		} else {
-			drawCurvedArm(-1, -8.2, -2.6, -11.2, -5.4)
-			drawCurvedArm(1, 6.2, -1.2, 10.6, -4.6)
+			// Relaxed short stubby arm resting gently along the lower-right side.
+			museLimb(160, 136, 168, 145, 164, 154)
 		}
 	}
 

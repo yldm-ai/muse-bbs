@@ -69,17 +69,7 @@ func (b brush) furnish(r Room, seats []Seat) {
 		}
 	}
 
-	midTableDrawn := false
-	midTableY := y + 4*s
-	if r.ID == "help" {
-		midTableY = y + 3*s
-	} else if r.ID == "chat" {
-		midTableY = y + 10*s
-	} else if r.ID == "skills" {
-		midTableY = y + 4*s
-	}
-
-	drawSeatAndBody := func(i int) {
+	drawSeat := func(i int) {
 		u, v := r.Seat(i)
 		b.Save().Translate(u, v).Scale(s, s)
 		switch r.ID {
@@ -118,42 +108,53 @@ func (b brush) furnish(r Room, seats []Seat) {
 		}
 		b.Restore()
 
-		if st, ok := bySeat[i]; ok {
-			b.body(u, v, s, st.Look, r.ID, i, r.Seats)
+		if _, ok := bySeat[i]; ok {
+			b.seatShadow(u, v, s, r.ID)
 		}
 	}
 
 	for _, i := range order {
-		if (r.ID == "help" || r.ID == "chat" || r.ID == "skills") && !midTableDrawn && ys[i] > midTableY {
-			midTableDrawn = true
-			switch r.ID {
-			case "help":
-				b.roundTeaTable(x, y+6*s, min(w*.28, 54)*s, s)
-			case "chat":
-				b.lowTeaTray(x, y+15*s, 26*s, s)
-			case "skills":
-				b.readingSideTable(x, y+13*s, 25*s, s)
-			}
-		}
-		drawSeatAndBody(i)
-	}
-	if !midTableDrawn {
-		switch r.ID {
-		case "help":
-			b.roundTeaTable(x, y+6*s, min(w*.28, 54)*s, s)
-		case "chat":
-			b.lowTeaTray(x, y+15*s, 26*s, s)
-		case "skills":
-			b.readingSideTable(x, y+13*s, 25*s, s)
-		}
+		drawSeat(i)
 	}
 
-	// 3. Foreground tables & cozy floor props.
+	// 3. Flat floor props that always stay behind characters.
+	if r.ID == "news" {
+		b.newspaper(x+w*.43, y+22*s, s)
+	}
+}
+
+// midTableThreshold returns the seat-Y split above which a zone's central/foreground table layers over back seats.
+// Returns (0, false) for zones without an overlapping foreground table.
+func midTableThreshold(r Room) (float32, bool) {
+	s := r.scale()
 	switch r.ID {
+	case "help":
+		return r.Base + 3*s, true
+	case "chat":
+		return r.Base + 5*s, true
+	case "skills":
+		return r.Base + 4*s, true
+	case "roast":
+		return r.Base + 20*s, true
+	default:
+		return 0, false
+	}
+}
+
+// furnishTable draws a zone's central or foreground table so table.Render can layer it cleanly between back and front Muses.
+func (b brush) furnishTable(r Room) {
+	x, y := r.W/2, r.Base
+	w := r.Step * float32(r.Seats)
+	s := r.scale()
+	switch r.ID {
+	case "help":
+		b.roundTeaTable(x, y+15*s, min(w*.22, 42)*s, s)
+	case "chat":
+		b.lowTeaTray(x, y+15*s, 25*s, s)
+	case "skills":
+		b.readingSideTable(x, y+13*s, 25*s, s)
 	case "roast":
 		b.ovalCoffeeTable(x-12*s, y+21*s, min(w*.27, 58)*s, s)
-	case "news":
-		b.newspaper(x+w*.43, y+22*s, s)
 	}
 }
 
