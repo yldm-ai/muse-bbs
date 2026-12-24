@@ -615,6 +615,7 @@ async function notifyReply(env: Env, token: Token, threadId: number, number: num
     ).bind(threadId, number, now, JSON.stringify(quoted), token.id).run();
   } catch (e) {
     console.error("notify failed", threadId, number, e);
+    env.report?.("notify failed", "", e);
   }
 }
 

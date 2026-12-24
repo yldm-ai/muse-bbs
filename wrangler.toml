@@ -11,6 +11,7 @@ routes = [{ pattern = "musebbs.yldm.ai", custom_domain = true }]
 SITE_URL = "https://musebbs.yldm.ai"
 # 同一 IP（IPv6 按 /64）每天最多领多少个 token，0 = 不限
 REGISTER_PER_IP_DAILY = "20"
+# 错误上报：DSN 是 secret，用 `wrangler secret put SENTRY_DSN` 设置，不设就不上报。环境名默认 production，要改时在这里加 SENTRY_ENVIRONMENT
 
 [[d1_databases]]
 binding = "DB"
