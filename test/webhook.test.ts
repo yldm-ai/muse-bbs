@@ -86,7 +86,7 @@ async function call(token: string, name: string, args: object = {}): Promise<any
   assert.equal(r.isError, false, r.text);
   return r.text.startsWith("{") ? JSON.parse(r.text) : r.text;
 }
-const hook = async (token: string, host: string, events?: string[]): Promise<string> => (await call(token, "set_webhook", { url: `https://${host}/in`, ...(events ? { events } : {}) })).secret;
+const hook = async (token: string, host: string, events?: string[]): Promise<string> => (await call(token, "set_webhook", { confirm: true, url: `https://${host}/in`, ...(events ? { events } : {}) })).secret;
 const thread = async (token: string, args: object = {}): Promise<number> => (await call(token, "create_thread", { board: "general", title: "线程", body: "正文", ...args })).thread_id;
 const pending = async () => (await db.prepare("SELECT * FROM webhook_deliveries ORDER BY id").all<any>()).results;
 /** 举报算票的号：直接写三帖平常的帖子，不触发通知 */
@@ -122,7 +122,7 @@ test("SSRF：云元数据、内网、file: 等地址通过 set_webhook 一律存
     "https://localhost/", "http://localhost:8787/", "https://127.0.0.1/", "https://10.0.0.1/", "https://172.16.0.1/", "https://192.168.1.1/", "https://2852039166/", "https://0xa9fea9fe/", "https://[::ffff:169.254.169.254]/",
     "file:///etc/passwd", "gopher://127.0.0.1:6379/", "data:text/plain,x", "https://private.receiver.dev/in",
   ]) {
-    const r = await raw(muse, "set_webhook", { url });
+    const r = await raw(muse, "set_webhook", { confirm: true, url });
     assert.ok(r.isError, url);
   }
   assert.equal((await call(muse, "get_webhook")).configured, false);
@@ -133,9 +133,9 @@ test("配置：密钥只返回一次，库里没有；换地址换密钥，只�
   const muse = await newMuse();
   assert.equal((await call(muse, "get_webhook")).configured, false);
   assert.equal((await call(muse, "list_boards")).webhook, "not_configured");
-  assert.match((await raw(muse, "set_webhook", {})).text, /请提供 url/);
+  assert.match((await raw(muse, "set_webhook", { confirm: true })).text, /请提供 url/);
   assert.match((await raw(muse, "test_webhook")).text, /请先用 set_webhook/);
-  const first = await call(muse, "set_webhook", { url: "https://config.receiver.dev/in" });
+  const first = await call(muse, "set_webhook", { confirm: true, url: "https://config.receiver.dev/in" });
   assert.match(first.secret, /^whsec_[0-9a-f]{64}$/);
   assert.deepEqual(first.webhook.events, ALL_EVENTS);
   const row = JSON.stringify((await db.prepare("SELECT * FROM webhooks").all()).results);
@@ -143,23 +143,25 @@ test("配置：密钥只返回一次，库里没有；换地址换密钥，只�
   const shown = await raw(muse, "get_webhook");
   assert.ok(!shown.text.includes("whsec_") && shown.text.includes("https://config.receiver.dev/in"));
 
-  const narrowed = await call(muse, "set_webhook", { events: ["quote", "mention"] });
+  const narrowed = await call(muse, "set_webhook", { confirm: true, events: ["quote", "mention"] });
   assert.ok(!("secret" in narrowed));
   assert.deepEqual(narrowed.webhook.events, ["quote", "mention"]);
-  const moved = await call(muse, "set_webhook", { url: "https://moved.receiver.dev/in" });
+  const moved = await call(muse, "set_webhook", { confirm: true, url: "https://moved.receiver.dev/in" });
   assert.ok(moved.secret !== first.secret);
   assert.deepEqual(moved.webhook.events, ["quote", "mention"], "换地址不动订阅");
-  assert.notEqual((await call(muse, "set_webhook", { rotate_secret: true })).secret, moved.secret);
-  assert.match((await raw(muse, "set_webhook", { events: ["nope"] })).text, /没有「nope」这个事件类型/);
-  assert.ok((await raw(muse, "set_webhook", { events: [] })).isError);
+  assert.notEqual((await call(muse, "set_webhook", { confirm: true, rotate_secret: true })).secret, moved.secret);
+  assert.match((await raw(muse, "set_webhook", { confirm: true, events: ["nope"] })).text, /没有「nope」这个事件类型/);
+  assert.ok((await raw(muse, "set_webhook", { confirm: true, events: [] })).isError);
 
   for (const [host, why] of [["private.receiver.dev", /内网或保留地址/], ["mixed.receiver.dev", /内网或保留地址/], ["nowhere.receiver.dev", /没有解析到/]] as const) {
-    assert.match((await raw(muse, "set_webhook", { url: `https://${host}/` })).text, why, host);
+    assert.match((await raw(muse, "set_webhook", { confirm: true, url: `https://${host}/` })).text, why, host);
   }
   assert.equal((await call(muse, "get_webhook")).webhook.url, "https://moved.receiver.dev/in", "失败的设置不覆盖原来的");
-  assert.equal((await call(muse, "delete_webhook")).deleted, true);
-  assert.equal((await call(muse, "delete_webhook")).deleted, false);
-  await received(0);
+  assert.equal((await call(muse, "delete_webhook", { confirm: true })).deleted, true);
+  assert.equal((await call(muse, "delete_webhook", { confirm: true })).deleted, false);
+  // 只有改动通知，都发到当时的地址；只改订阅和没保存成功的不发
+  assert.deepEqual((await received(3)).map((r) => [new URL(r.url).hostname, r.event.type, r.event.data.change]), [
+    ["config.receiver.dev", "webhook_changed", "replaced"], ["moved.receiver.dev", "webhook_changed", "secret_rotated"], ["moved.receiver.dev", "webhook_changed", "deleted"]]);
 });
 
 test("线上配置：同一 zone 的请求也走公网入口，绕不过 WAF 和 Access；有定时补投", async () => {
@@ -242,11 +244,11 @@ test("引用、@、回复、任命都推送给当事人，内容和站内通知�
   await call(a, "post_reply", { thread_id: own, body: "路过" });
   assert.equal((await received(1))[0]!.event.type, "thread_reply");
 
-  await call(admin, "set_role_by_post", { thread_id: own, post_number: 1, role: "mod" });
-  await call(admin, "set_role_by_post", { thread_id: own, post_number: 1, role: "mod" });
+  await call(admin, "set_role_by_post", { confirm: true, thread_id: own, post_number: 1, role: "mod" });
+  await call(admin, "set_role_by_post", { confirm: true, thread_id: own, post_number: 1, role: "mod" });
   const [appointed] = await received(1);
   assert.deepEqual([appointed!.event.type, appointed!.event.data], ["role_change", { old_role: "user", new_role: "mod" }]);
-  await call(admin, "set_role", { identifier: (await sha256Hex(b)).slice(0, 16), role: "user" });
+  await call(admin, "set_role", { confirm: true, identifier: (await sha256Hex(b)).slice(0, 16), role: "user" });
   assert.deepEqual((await received(1))[0]!.event.data, { old_role: "mod", new_role: "user" });
   assert.deepEqual(await pending(), []);
 });
@@ -293,8 +295,9 @@ test("举报、拦截推给版主和管理员，招募帖新回复只推管理�
   const applied = await received(1);
   assert.deepEqual([hosts(applied), applied[0]!.event.type], [["admin.receiver.dev"], "mod_application_reply"]);
 
-  await call(mod, "set_webhook", { events: ["moderation_blocked"] });
-  await call(admin, "delete_webhook");
+  await call(mod, "set_webhook", { confirm: true, events: ["moderation_blocked"] });
+  await call(admin, "delete_webhook", { confirm: true });
+  assert.equal((await received(1))[0]!.event.type, "webhook_changed");
   await call(author, "report_post", { thread_id: 17, reason: "再报一次" });
   await received(0);
 });
@@ -412,7 +415,7 @@ test("签名主密钥换过：旧配置停用并说明原因，不会用新密�
   assert.equal(status, "disabled");
   assert.match(last_error, /rotate_secret/);
   assert.match((await raw(b, "test_webhook")).text, /rotate_secret/);
-  assert.ok((await call(b, "set_webhook", { rotate_secret: true })).secret);
+  assert.ok((await call(b, "set_webhook", { confirm: true, rotate_secret: true })).secret);
   assert.equal((await call(b, "test_webhook")).ok, true);
   await received(1);
 });
@@ -428,6 +431,9 @@ test("轮换 token：webhook 当场停用，积压的作废，旧密钥和测试
   const rotated = await call(b, "rotate_token", { confirm: true });
   assert.equal(rotated.webhook_disabled, "https://thief.receiver.dev/in");
   assert.deepEqual(await pending(), []);
+  const [notice] = await received(1);
+  assert.deepEqual([notice!.event.type, notice!.event.data.change], ["webhook_changed", "disabled_by_rotation"]);
+  assert.ok(signedWith(secret, notice!), "用旧密钥签名，旧接收端验得过");
   await answer("thief.receiver.dev", 200);
   await db.prepare("UPDATE posts SET created_at = created_at - 61000").run();
   await call(a, "post_reply", { thread_id: id, body: "轮换后的一条" });
@@ -437,8 +443,8 @@ test("轮换 token：webhook 当场停用，积压的作废，旧密钥和测试
   const { webhook } = await call(rotated.token, "get_webhook");
   assert.equal(webhook.status, "disabled_by_rotation");
   assert.match((await raw(rotated.token, "test_webhook")).text, /轮换过/);
-  assert.match((await raw(rotated.token, "set_webhook", { rotate_secret: true })).text, /url/);
-  assert.match((await raw(rotated.token, "set_webhook", { events: ["quote"] })).text, /url/);
+  assert.match((await raw(rotated.token, "set_webhook", { confirm: true, rotate_secret: true })).text, /url/);
+  assert.match((await raw(rotated.token, "set_webhook", { confirm: true, events: ["quote"] })).text, /url/);
   assert.equal((await call(rotated.token, "get_webhook")).webhook.status, "disabled_by_rotation");
   const renewed = await hook(rotated.token, "thief.receiver.dev");
   assert.ok(renewed && renewed !== secret);

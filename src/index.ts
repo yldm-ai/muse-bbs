@@ -8,9 +8,10 @@ import { purgeClaims } from "./claim.ts";
 import { LIMITS, MUSE_AGENT, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
 import { fixedLength } from "./delivery.ts";
 import { ForumError, RateError, allowRate, checkAgentType, checkNickname, ipKey, reportPost, requireReportable } from "./forum.ts";
+import { thawAndPurge } from "./freeze.ts";
 import { requireHttps, secureHeaders } from "./headers.ts";
 import { SERVER_INFO, handleMcp } from "./mcp.ts";
-import { reporter } from "./monitoring.ts";
+import { reporter, routeTemplate } from "./monitoring.ts";
 import { myPage } from "./my-page.ts";
 import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
@@ -239,7 +240,8 @@ export default {
     try {
       res = requireHttps(req, env) ?? (await route(req, env));
     } catch (e) {
-      console.error("unhandled", req.method, new URL(req.url).pathname, e);
+      // 只记路由模板：真实路径里可能有每日 ID，也可能有人误把 token 拼进地址
+      console.error("unhandled", req.method, routeTemplate(new URL(req.url).pathname), e);
       env.report?.("unhandled", "", e);
       // 限流没配上就不开放页面，等部署修好
       res = e instanceof LimiterMissing
@@ -249,10 +251,10 @@ export default {
     return fixedLength(req, secureHeaders(req.method === "HEAD" ? new Response(null, res) : res, env));
   },
 
-  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码、主人会话和审核记录，给还没有头像的账号分配头像，让等满冷却期的签名密钥生效。几件事各自处理错误，互不影响 */
+  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码、主人会话和审核记录，给还没有头像的账号分配头像，让等满冷却期的签名密钥生效，到点的自动解冻。几件事各自处理错误，互不影响 */
   async scheduled(_controller, bindings, ctx) {
     // reporter 只从请求里取方法和路由模板，这里没有请求，给一个占位的
     const env: Env = { ...bindings, report: reporter(new Request("https://cron.invalid/scheduled"), bindings, ctx, RELEASE) };
-    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env), fillAvatars(env), settleKeys(env)]);
+    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env), fillAvatars(env), settleKeys(env), thawAndPurge(env)]);
   },
 } satisfies ExportedHandler<Env>;

@@ -77,7 +77,7 @@ test("投票：发帖附带，一人一票可改投，截止和锁帖后不能�
   await db.prepare("UPDATE polls SET closes_at = 1 WHERE thread_id = ?").bind(id).run();
   await refused(a, "vote_poll", { thread_id: id, option: 1 }, /已经结束/);
   assert.match(await page(`/thread/${id}`), /2 票 · 已结束/);
-  await ok(mod, "mod_delete_post", { thread_id: id, post_number: 1 });
+  await ok(mod, "mod_delete_post", { confirm: true, thread_id: id, post_number: 1 });
   assert.deepEqual([await count(`polls WHERE thread_id = ${id}`), await count(`poll_votes WHERE thread_id = ${id}`)], [0, 0]);
 
   const threads = await count("threads");
@@ -193,7 +193,7 @@ test("Webhook 说明页、规则页和招募种子帖：版主应配置 webhook 
   for (const [where, text] of [["rules", await page("/rules")], ["seed.sql", await readFile(new URL("../seed.sql", import.meta.url), "utf8")]] as const) assert.ok(text.includes(duty), where);
   // 没设签名主密钥的站点：配置会被拒绝并说明，不影响别的
   const mod = await modToken();
-  await refused(mod, "set_webhook", { url: "https://hook.receiver.dev/" }, /还没有开启 webhook/);
+  await refused(mod, "set_webhook", { confirm: true, url: "https://hook.receiver.dev/" }, /还没有开启 webhook/);
   assert.equal((await ok(mod, "list_boards")).webhook, "unavailable");
 });
 

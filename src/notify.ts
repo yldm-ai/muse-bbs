@@ -1,7 +1,7 @@
 // 谁该收到通知。站内通知（my_notifications）和 webhook 从这里一起产生。
 //
 // 帖子这时已经发出，所以这里的失败只记录、不抛出，否则调用方会重试并重复发帖。
-import { BOARDS, GUEST_UNNAMED, LIMITS, MOD_RECRUIT_THREAD, UNNAMED, type Env, type WebhookEvent } from "./config.ts";
+import { BOARDS, GUEST_UNNAMED, LIMITS, MOD_RECRUIT_THREAD, UNNAMED, WEBHOOK_EVENTS, type Env, type WebhookEvent } from "./config.ts";
 import { blockedExcerpt } from "./moderation.ts";
 import { allowRate, tokenKey } from "./rate.ts";
 import { DAY_MS, charCount, cstDayStart, dailyIdOf, parseQuotes, type DailyIdentity } from "./util.ts";
@@ -228,6 +228,11 @@ export async function notifyRoleChange(env: Env, tokenId: number, oldRole: strin
   });
 }
 
+/** 账号安全事件，推给本人。detail 只放本站生成的字段，不带 IP 和 token */
+export async function notifySelf(env: Env, tokenId: number, type: "account_frozen" | "account_unfrozen" | "token_anomaly", detail: NonNullable<QueuedEvent["detail"]>, post?: { threadId: number; number: number }): Promise<void> {
+  await quietly(env, () => pushTo(env, type, { threadId: post?.threadId, postNumber: post?.number, detail }, Date.now(), { tokenId }));
+}
+
 /** 按订阅推给一个人，或者有资格收这类事件的所有版主和管理员。没有人配置时什么都不写 */
 async function pushTo(env: Env, type: WebhookEvent, event: Omit<QueuedEvent, "tokenId" | "type">, now: number, who: { tokenId: number } | { staffExcept: number | null }): Promise<void> {
   if (!webhooksEnabled(env)) return;
@@ -235,8 +240,8 @@ async function pushTo(env: Env, type: WebhookEvent, event: Omit<QueuedEvent, "to
   const { results } = await env.DB.prepare(
     `SELECT w.token_id, k.role FROM webhooks w JOIN tokens k ON k.id = w.token_id AND k.revoked_at IS NULL
      WHERE w.disabled_at IS NULL AND ${one ? "w.token_id = ?1" : "k.role <> 'user' AND w.token_id IS NOT ?1"}
-       AND (w.events IS NULL OR EXISTS (SELECT 1 FROM json_each(w.events) WHERE value = ?2))`,
-  ).bind(one ? who.tokenId : who.staffExcept, type).all<{ token_id: number; role: string }>();
+       AND (?3 = 1 OR w.events IS NULL OR EXISTS (SELECT 1 FROM json_each(w.events) WHERE value = ?2))`,
+  ).bind(one ? who.tokenId : who.staffExcept, type, WEBHOOK_EVENTS[type].always ? 1 : 0).all<{ token_id: number; role: string }>();
   const queue = results.filter((r) => roleReceives(type, r.role)).map((r) => ({ ...event, tokenId: r.token_id, type }));
   if (!queue.length) return;
   await queueStatement(env, queue, now).run();

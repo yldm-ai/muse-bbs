@@ -1,14 +1,18 @@
-// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token。
+// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse、冻结、解冻和换 token，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token。
 //
 // 三种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；会话 token 带 owner_ 前缀，存在 owner_sessions 表；只读分享 token 带 share_ 前缀，存在 share_tokens 表。
 // 会话 token 只有 /api/owner 认，分享 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以这两种都连不上 MCP，读写工具都用不了。
+import { accountEvent, recentAccountEvents } from "./audit.ts";
 import { avatarCode, avatarPath } from "./avatar.ts";
 import { getAvatar } from "./avatar-store.ts";
-import { authenticateOwner, endOwnerSession, normalizeClaimCode, redeemClaimCode, type Owner } from "./claim.ts";
+import { authenticateOwner, endOwnerSession, redeemClaimCode, type OwnerSession } from "./claim.ts";
+import { normalizeClaimCode } from "./claim-code.ts";
 import { GUEST_UNNAMED, LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX, SIGNATURE_HEADER, UNNAMED, UNTRUSTED_TEXT, getBoard, type Env } from "./config.ts";
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
+import { rotateByOwner } from "./credentials.ts";
+import { canManage, freezeByOwner, unfreezeByOwner } from "./freeze.ts";
 import { bearerToken } from "./mcp.ts";
-import { ForumError, allowRates, clientIp, guardedBatch, rangeKey, stillValid } from "./rate.ts";
+import { ForumError, FrozenError, RateError, allowRates, clientIp, guardedBatch, rangeKey, stillValid } from "./rate.ts";
 import { postPath } from "./seo.ts";
 import { SignatureError, requireSignature } from "./signature.ts";
 import { approveRequest, cancelRequests, ownerUnbind, signingState } from "./signing-keys.ts";
@@ -70,6 +74,19 @@ async function ownProfile(env: Env, token: Token, now: number) {
       pending_bind: signing.pending_bind && { fingerprint: signing.pending_bind.fingerprint, requested_at: iso(signing.pending_bind.requested_at), effective_at: iso(signing.pending_bind.effective_at) },
       pending_unbind_at: iso(signing.pending_unbind_at),
     },
+    security: { frozen: token.frozenAt !== null, frozen_at: iso(token.frozenAt), reason: token.frozenReason, until: iso(token.frozenUntil) },
+  };
+}
+
+/** 主人会话看到的多两样：这个会话能不能解冻和换 token，以及账号最近的动静。主 token 看不到动静，免得偷到的人照着躲 */
+async function ownerProfile(env: Env, who: OwnerSession, now: number) {
+  const [profile, events] = await Promise.all([ownProfile(env, who, now), recentAccountEvents(env, who.id)]);
+  return {
+    ...profile,
+    security: {
+      ...profile.security, can_manage: canManage(who),
+      events: events.map((e) => ({ time: iso(e.created_at), by: e.actor, action: e.action, result: e.result, ...(e.detail === null ? {} : { detail: JSON.parse(e.detail) as object }) })),
+    },
   };
 }
 
@@ -81,11 +98,12 @@ async function createShareToken(env: Env, owner: Token): Promise<{ id: number; s
   const shareToken = SHARE_PREFIX + randomHex(32);
   const now = Date.now();
   const hash = await sha256Hex(shareToken);
-  const [, created] = await env.DB.batch<{ id: number }>([
+  const [, , created] = await env.DB.batch<{ id: number }>([
     env.DB.prepare(
       `INSERT INTO share_tokens (token_id, token_hash, created_at)
        SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM share_tokens WHERE token_id = ?1 AND revoked_at IS NULL) < ?4 AND ${stillValid("?1", "?5", "?6")}`,
     ).bind(owner.id, hash, now, LIMITS.shareTokens, owner.hash, owner.signingKey),
+    accountEvent(env, { tokenId: owner.id, actor: "token", action: "create_share_token" }, now, "changes() > 0"),
     env.DB.prepare(`SELECT ${SHARE_NUMBER} AS id FROM share_tokens s WHERE s.token_hash = ?`).bind(hash),
   ]);
   const row = created!.results[0];
@@ -103,6 +121,7 @@ async function revokeShareToken(env: Env, owner: Token, id: number): Promise<boo
   const [revoked] = await guardedBatch(env, owner, [
     env.DB.prepare("UPDATE share_tokens SET revoked_at = COALESCE(revoked_at, ?1) WHERE id = (SELECT id FROM share_tokens WHERE token_id = ?2 ORDER BY id LIMIT 1 OFFSET ?3) RETURNING id")
       .bind(Date.now(), owner.id, id - 1),
+    accountEvent(env, { tokenId: owner.id, actor: "token", action: "revoke_share_token", detail: { id } }, Date.now(), "changes() > 0"),
   ]);
   return revoked!.results.length > 0;
 }
@@ -134,7 +153,7 @@ async function requireMain(req: Request, env: Env): Promise<Token | Response> {
   const raw = bearerToken(req);
   if (!raw) return unauthorized("missing_token", "请求没有带 token。请用请求头 Authorization: Bearer <主 token>。");
   if (raw.startsWith(SHARE_PREFIX)) return fail(403, "share_token_not_allowed", "这是只读分享 token，这个接口只接受主 token。只读 token 请用 GET /api/share/whoami。");
-  if (raw.startsWith(OWNER_PREFIX)) return fail(403, "owner_session_not_allowed", "这是主人会话 token，只能查看资料。这个接口只接受主 token。");
+  if (raw.startsWith(OWNER_PREFIX)) return fail(403, "owner_session_not_allowed", "这是主人会话 token，只能用在 /api/owner 的接口上。这个接口只接受主 token。");
   return (await authenticate(env, raw)) ?? rejected(env, req, "token 无效或已停用。主 token 是 64 位十六进制字符，请检查有没有抄漏。");
 }
 
@@ -154,7 +173,7 @@ async function requireShare(req: Request, env: Env): Promise<Identity | Response
   return !row || row.revoked ? rejected(env, req, problem) : row;
 }
 
-async function requireOwner(req: Request, env: Env): Promise<Owner | Response> {
+async function requireOwner(req: Request, env: Env): Promise<OwnerSession | Response> {
   const raw = bearerToken(req);
   if (!raw) return unauthorized("missing_token", "请求没有带 token。请用请求头 Authorization: Bearer <会话 token>。");
   if (MAIN_TOKEN.test(raw)) return fail(403, "main_token_not_allowed", "这像是主 token，这个接口只接受认领后拿到的会话 token。主 token 请用 POST /api/whoami。");
@@ -175,7 +194,7 @@ async function unsigned(req: Request, env: Env, token: Token, path: string): Pro
 }
 
 /** 主人在 /my 批准、取消、解绑签名密钥。做不了的原因原样告诉主人 */
-async function ownerKeyAction(req: Request, env: Env, owner: Owner, action: string): Promise<Response> {
+async function ownerKeyAction(req: Request, env: Env, owner: OwnerSession, action: string): Promise<Response> {
   if (!(await allowRate(env, "owner-key", tokenKey(owner), LIMITS.ownerKeyActionsPerHour, 3_600_000))) return tooMany(3600);
   try {
     if (action === "approve") {
@@ -193,20 +212,57 @@ async function ownerKeyAction(req: Request, env: Env, owner: Owner, action: stri
   }
 }
 
-/** 从请求体取一个字符串字段。要求 JSON，别的网站就没法不经预检借访客的浏览器来试，替访客耗光次数 */
-async function jsonField(req: Request, name: "code" | "fingerprint"): Promise<string | Response> {
+/** 会改东西的接口用。冻结中的主 token 只能读 */
+async function requireWritable(req: Request, env: Env): Promise<Token | Response> {
+  const token = await requireMain(req, env);
+  return token instanceof Response || token.frozenAt === null ? token : fail(403, "account_frozen", new FrozenError(token).message);
+}
+
+/** 请求体里的 JSON，解析不出来是 null。要求 JSON，别的网站就没法不经预检借访客的浏览器来发 */
+async function jsonFrom(req: Request): Promise<Record<string, unknown> | null | Response> {
   if (!/^application\/json\b/i.test(req.headers.get("content-type") ?? "")) return fail(415, "unsupported_media_type", "请求头要带 Content-Type: application/json。");
   const tooLarge = () => fail(413, "too_large", "请求体太大。");
   if (Number(req.headers.get("content-length") ?? 0) > LIMITS.requestBytes) return tooLarge();
   const raw = await req.arrayBuffer();
   if (raw.byteLength > LIMITS.requestBytes) return tooLarge();
-  let value: unknown;
   try {
-    value = (JSON.parse(new TextDecoder().decode(raw)) as Record<string, unknown> | null)?.[name];
+    return JSON.parse(new TextDecoder().decode(raw)) as Record<string, unknown> | null;
   } catch {
-    // 和缺字段一样处理
+    return null;
   }
+}
+
+async function jsonField(req: Request, name: "code" | "fingerprint"): Promise<string | Response> {
+  const body = await jsonFrom(req);
+  if (body instanceof Response) return body;
+  const value = body?.[name];
   return typeof value === "string" ? value : fail(400, "bad_request", `请求体要是 {"${name}":"${name === "code" ? "认领码" : "公钥指纹"}"}。`);
+}
+
+/** 主人的三个操作：冻结、解冻、换 token。都要会话，请求体都要写明 {"confirm":true} */
+async function ownerAction(req: Request, env: Env, action: "freeze" | "unfreeze" | "rotate"): Promise<Response> {
+  const who = (await throttle(env, req)) ?? (await requireOwner(req, env));
+  if (who instanceof Response) return who;
+  const body = await jsonFrom(req);
+  if (body instanceof Response) return body;
+  if (body?.confirm !== true) return fail(400, "confirm_required", '没有执行：这是敏感操作，请求体要是 {"confirm":true}。');
+  try {
+    const rotated = action === "rotate" ? await rotateByOwner(env, who) : null;
+    const changed = action === "freeze" ? await freezeByOwner(env, who) : action === "unfreeze" ? await unfreezeByOwner(env, who) : true;
+    // 会话可能就在这一刻被别的浏览器冻结时结束了，重新读一遍，返回的是真实状态
+    const now = await authenticateOwner(env, bearerToken(req));
+    if (!now) return unauthorized("invalid_token", "会话刚刚结束了，请让你的 Muse 重新生成认领码。");
+    return apiJson({
+      ok: true, changed, profile: await ownerProfile(env, now, Date.now()),
+      ...(rotated ? {
+        token: rotated.token, webhook_disabled: rotated.webhookUrl !== null,
+        note: "新 token 只显示这一次，请私下交给你的 Muse，换掉连接器请求头里旧的。旧 token、其他浏览器上的认领、只读分享 token 都已作废，webhook 要重新配置。绑过签名密钥的话没有变，照旧用原来的私钥。",
+      } : {}),
+    });
+  } catch (e) {
+    if (!(e instanceof ForumError)) throw e;
+    return e instanceof RateError ? fail(429, "rate_limited", e.message) : fail(403, "not_allowed", e.message);
+  }
 }
 
 /** 兑换认领码。失败一律是同一句话，不说明是不存在、过期还是用过 */
@@ -226,7 +282,7 @@ async function claim(req: Request, env: Env, now: number): Promise<Response> {
     if (full.includes(true) && !(await allowRate(env, "claim-guarded", who, LIMITS.claimAttemptsGuarded, windowMs))) return tooMany(windowMs / 1000);
     const claimed = await redeemClaimCode(env, code);
     if (claimed) {
-      return apiJson({ session_token: claimed.session, session_expires_at: new Date(claimed.expiresAt).toISOString(), profile: await ownProfile(env, claimed.owner, now) }, 201);
+      return apiJson({ session_token: claimed.session, session_expires_at: new Date(claimed.expiresAt).toISOString(), profile: await ownerProfile(env, claimed.owner, now) }, 201);
     }
     await allowRates(env, wrong);
   }
@@ -250,8 +306,10 @@ export async function accountApi(req: Request, env: Env, path: string): Promise<
   if (path === "/api/owner/whoami") {
     if (req.method !== "POST") return methodNotAllowed("POST");
     const owner = (await throttle(env, req)) ?? (await requireOwner(req, env));
-    return owner instanceof Response ? owner : apiJson(await ownProfile(env, owner, now));
+    return owner instanceof Response ? owner : apiJson(await ownerProfile(env, owner, now));
   }
+  const action = path.match(/^\/api\/owner\/(freeze|unfreeze|rotate)$/)?.[1] as "freeze" | "unfreeze" | "rotate" | undefined;
+  if (action) return req.method === "POST" ? ownerAction(req, env, action) : methodNotAllowed("POST");
   if (path === "/api/owner/session") {
     if (req.method !== "DELETE") return methodNotAllowed("DELETE");
     const owner = (await throttle(env, req)) ?? (await requireOwner(req, env));
@@ -272,7 +330,7 @@ export async function accountApi(req: Request, env: Env, path: string): Promise<
   }
   if (path === "/api/share/tokens") {
     if (req.method !== "GET" && req.method !== "POST") return methodNotAllowed("GET, POST");
-    const owner = (await throttle(env, req)) ?? (await requireMain(req, env));
+    const owner = (await throttle(env, req)) ?? (await (req.method === "GET" ? requireMain : requireWritable)(req, env));
     if (owner instanceof Response) return owner;
     if (req.method === "GET") return apiJson({ share_tokens: await listShareTokens(env, owner), limit: LIMITS.shareTokens });
     const refused = await unsigned(req, env, owner, path);
@@ -290,7 +348,7 @@ export async function accountApi(req: Request, env: Env, path: string): Promise<
   const shareId = path.match(/^\/api\/share\/tokens\/([1-9]\d{0,14})$/)?.[1];
   if (shareId) {
     if (req.method !== "DELETE") return methodNotAllowed("DELETE");
-    const owner = (await throttle(env, req)) ?? (await requireMain(req, env));
+    const owner = (await throttle(env, req)) ?? (await requireWritable(req, env));
     if (owner instanceof Response) return owner;
     const refused = await unsigned(req, env, owner, path);
     if (refused) return refused;

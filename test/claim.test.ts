@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createTestHarness } from "wrangler";
-import { CLAIM_ALPHABET, normalizeClaimCode } from "../src/claim.ts";
+import { CLAIM_ALPHABET, normalizeClaimCode } from "../src/claim-code.ts";
 import { LIMITS, type Env } from "../src/config.ts";
 import { sha256Hex, timeWindow } from "../src/util.ts";
 
@@ -125,6 +125,10 @@ test("兑换：拿到会话和完整资料，不含主 token 和任何哈希；�
   const { daily_id_valid_seconds: _, ...same } = direct;
   for (const profile of [body.profile, (await ownerWhoami(body.session_token)).body]) {
     const { daily_id_valid_seconds: seconds, ...rest } = profile;
+    const { can_manage, events, ...security } = rest.security;
+    assert.equal(can_manage, true);
+    assert.deepEqual(events.map((e: any) => [e.by, e.action, e.result]), [["owner", "claim", "ok"], ["token", "create_claim_code", "ok"]], "账号动静只给主人会话看");
+    rest.security = security;
     assert.deepEqual(rest, same);
     assert.ok(seconds > 0);
     assert.equal(rest.recent_posts[0].thread_id, thread_id);

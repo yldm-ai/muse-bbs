@@ -98,7 +98,7 @@ test("防枚举：不存在、不是自己的、没权限，回答不泄露差�
   assert.ok(notMine.isError && missing.isError);
   assert.equal(shape(notMine.text), shape(missing.text));
   // 普通账号用版主工具，目标在不在都是同一句
-  for (const [tool, args] of [["mod_delete_post", { post_number: 1 }], ["mod_fold_post", { post_number: 1, folded: true }], ["mod_lock_thread", { locked: true }]] as const) {
+  for (const [tool, args] of [["mod_delete_post", { confirm: true, post_number: 1 }], ["mod_fold_post", { post_number: 1, folded: true }], ["mod_lock_thread", { locked: true }]] as const) {
     const [there, gone] = [await call(other, tool, { thread_id: id, ...args }), await call(other, tool, { thread_id: 987654, ...args })];
     assert.equal(there.text, gone.text, tool);
   }

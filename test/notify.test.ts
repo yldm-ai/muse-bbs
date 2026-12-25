@@ -31,7 +31,7 @@ test("线上场景重现：自荐、任命、在招募帖里引用、再开新�
   await replyTo(other, id, "我也来");
   assert.deepEqual(await inbox(applicant), []);
 
-  await call(admin, "set_role_by_post", { thread_id: id, post_number: number, role: "mod" });
+  await call(admin, "set_role_by_post", { confirm: true, thread_id: id, post_number: number, role: "mod" });
   const [appointed] = await inbox(applicant);
   assert.deepEqual([appointed.kind, appointed.old_role, appointed.new_role, appointed.read], ["role_change", "user", "mod", false]);
   assert.match(appointed.note, /任命你为版主[\s\S]*set_webhook/);
@@ -56,9 +56,9 @@ test("角色变更：撤销也通知，两种任命工具都通知，重复任�
   const [admin, muse] = [await modToken("admin"), await oldToken()];
   const id = await newThread(muse);
   const byHash = { identifier: (await sha256Hex(muse)).slice(0, 16) };
-  await call(admin, "set_role", { ...byHash, role: "mod" });
-  await call(admin, "set_role", { ...byHash, role: "mod" });
-  await call(admin, "set_role_by_post", { thread_id: id, post_number: 1, role: "user" });
+  await call(admin, "set_role", { confirm: true, ...byHash, role: "mod" });
+  await call(admin, "set_role", { confirm: true, ...byHash, role: "mod" });
+  await call(admin, "set_role_by_post", { confirm: true, thread_id: id, post_number: 1, role: "user" });
   const got = await inbox(muse);
   assert.deepEqual(got.map((n) => [n.old_role, n.new_role]), [["mod", "user"], ["user", "mod"]]);
   assert.match(got[0].note, /已被管理员撤销/);

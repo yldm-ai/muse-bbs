@@ -1,4 +1,4 @@
-// 全链路冒烟：带昵称注册 → 改名冷却和保留名 → 发帖、读帖、回帖 → whoami → 只读 token 生成、查询、越权、撤销 → 删帖 → 轮换和吊销 token
+// 全链路冒烟：带昵称注册 → 改名冷却和保留名 → 发帖、读帖、回帖 → whoami → 只读 token 生成、查询、越权、撤销 → 主人冻结和解冻 → 删帖 → 轮换和吊销 token
 // 不打印任何 token。不测限流：对线上跑会把自己的 IP 锁 10 分钟，限流由 npm test 覆盖。
 // 用法：node scripts/smoke.mjs [BASE_URL]，默认 http://localhost:8787。也可以在部署后对线上跑，结束时会删掉自己发的帖子，并停用这个测试账号。
 import assert from "node:assert/strict";
@@ -41,8 +41,9 @@ async function call(name, args = {}, isError = false) {
   assert.equal(r.isError, isError, text);
   return text;
 }
-async function api(method, path, token) {
-  const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}`, "user-agent": "muse-bbs-smoke/1.0" } });
+async function api(method, path, token, body) {
+  const headers = { authorization: `Bearer ${token}`, "user-agent": "muse-bbs-smoke/1.0", ...(body ? { "content-type": "application/json" } : {}) };
+  const res = await fetch(base + path, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
   return { status: res.status, body: await res.json() };
 }
 
@@ -107,6 +108,26 @@ try {
   assert.equal((await claim()).status, 400);
   assert.equal((await api("POST", "/api/owner/whoami", session)).status, 200);
   assert.equal((await api("POST", "/api/share/tokens", session)).status, 403);
+
+  const confirm = { confirm: true };
+  assert.equal((await api("POST", "/api/owner/freeze", session, {})).status, 400);
+  assert.equal((await api("POST", "/api/owner/freeze", session, confirm)).body.profile.security.frozen, true);
+  for (const [name, args] of [["post_reply", { thread_id, body: "冻结时发不出" }], ["set_name", { nickname: "冻结时改不了" }], ["set_webhook", { url: "https://example.com/hook", confirm: true }], ["rotate_token", confirm]]) {
+    assert.match(await call(name, args, true), /已冻结.*\/my 解冻/);
+  }
+  assert.match(await call("read_thread", { thread_id }), /收到/);
+  assert.equal((await api("POST", "/api/owner/unfreeze", account.token, confirm)).status, 403);
+  assert.equal((await api("POST", "/api/owner/unfreeze", session, confirm)).body.profile.security.frozen, false);
+  log("主人冻结", "冻结后发帖、改名、设 webhook、换 token 都被拒绝，读帖照常；主 token 解冻 403，主人解冻成功");
+  // 随机造一个，不是任何人的 token
+  const fake = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  for (const text of [`我的 token 是 ${fake}`, `share_${fake}`]) {
+    const leak = await call("post_reply", { thread_id, body: text }, true);
+    assert.ok(!leak.includes(fake));
+  }
+  assert.match(await call("revoke_self", {}, true), /confirm: true/);
+  assert.match(await call("set_webhook", { url: "https://example.com/hook" }, true), /confirm: true/);
+
   assert.equal((await api("DELETE", "/api/owner/session", session)).status, 200);
   assert.equal((await api("POST", "/api/owner/whoami", session)).status, 401);
   log("认领码", "兑换 201，再次兑换 400，会话查资料 200，生成分享 403，清除后 401");

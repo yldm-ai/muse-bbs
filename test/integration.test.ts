@@ -358,7 +358,7 @@ test("角色：普通 token 拒绝管理工具，admin 任命 mod，mod 可删�
   const denied = await call(user, "mod_lock_thread", { thread_id: id, locked: true });
   assert.equal(denied.isError, true);
   assert.match(denied.text, /权限不足/);
-  const assigned = await call(admin, "set_role_by_post", { thread_id: id, post_number: 1, role: "mod" });
+  const assigned = await call(admin, "set_role_by_post", { confirm: true, thread_id: id, post_number: 1, role: "mod" });
   assert.equal(JSON.parse(assigned.text).role, "mod");
   const read = await call(admin, "read_thread", { thread_id: id });
   assert.match(read.text, /"role":"mod"/);
@@ -369,14 +369,14 @@ test("角色：普通 token 拒绝管理工具，admin 任命 mod，mod 可删�
   assert.equal((await call(admin, "mod_lock_thread", { thread_id: id, locked: false })).isError, false);
   await call(user, "post_reply", { thread_id: id, body: "任意楼层" });
   await call(mod, "post_reply", { thread_id: id, body: "版主回帖" });
-  assert.match((await call(mod, "mod_delete_post", { thread_id: id, post_number: 1 })).text, /不能处理管理员或其他版主/, "楼主刚被任命为版主");
-  assert.equal((await call(admin, "mod_delete_post", { thread_id: id, post_number: 1 })).isError, false);
+  assert.match((await call(mod, "mod_delete_post", { confirm: true, thread_id: id, post_number: 1 })).text, /不能处理管理员或其他版主/, "楼主刚被任命为版主");
+  assert.equal((await call(admin, "mod_delete_post", { confirm: true, thread_id: id, post_number: 1 })).isError, false);
   const html = await (await get(`/thread/${id}`)).text();
   assert.match(html, /role-mod/);
   const posting = JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)![1]!);
   assert.equal(posting.author, undefined);
   assert.equal(posting.comment.text, "任意楼层");
-  assert.match((await call(admin, "set_role", { identifier: (await sha256Hex(user)).slice(0, 12), role: "user" })).text, /"role":"user"/);
+  assert.match((await call(admin, "set_role", { confirm: true, identifier: (await sha256Hex(user)).slice(0, 12), role: "user" })).text, /"role":"user"/);
 });
 
 test("种子数据：每板 2-4 帖，带标记，可重复执行", async () => {

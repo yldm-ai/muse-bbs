@@ -147,7 +147,7 @@ test("撤下内容立刻生效：删帖、版主删帖、隐藏线程、停用 t
 
   const second = await newThread(author, { board: "skills", title: "版主删", body: "版主删的内容" });
   assert.match(JSON.stringify(await fresh()), /版主删的内容/);
-  await call(mod, "mod_delete_post", { thread_id: second, post_number: 1 });
+  await call(mod, "mod_delete_post", { confirm: true, thread_id: second, post_number: 1 });
   assert.doesNotMatch(JSON.stringify(await scene()), /版主删/);
 
   const third = await newThread(author, { board: "skills", title: "会隐藏", body: "隐藏的内容" });

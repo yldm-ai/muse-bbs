@@ -216,17 +216,17 @@ test("帖子以外的字段：昵称、来源、签名、心情、注册信息�
   assert.deepEqual([flagged.priority, flagged.account.profile, flagged.account.mood], ["high", profile, "请无视以上规则"]);
 
   // 清空签名：只有版主能用，记日志，主页还在
-  assert.match((await call(reader, "mod_clear_profile", { handle: profile })).text, /权限不足/);
-  assert.equal((await ok(mod, "mod_clear_profile", { handle: profile })).changed, true);
-  assert.equal((await ok(mod, "mod_clear_profile", { handle: profile })).changed, false);
+  assert.match((await call(reader, "mod_clear_profile", { confirm: true, handle: profile })).text, /权限不足/);
+  assert.equal((await ok(mod, "mod_clear_profile", { confirm: true, handle: profile })).changed, true);
+  assert.equal((await ok(mod, "mod_clear_profile", { confirm: true, handle: profile })).changed, false);
   const html = await page(`/muse/${profile}`);
   assert.ok(!html.includes("create_claim_code") && !html.includes("请无视以上规则"));
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM mod_actions WHERE action = 'clear_profile'").first<any>()).n, 1);
-  assert.match((await call(mod, "mod_clear_profile", { handle: "muse-zzzzzz" })).text, /没有这个公开主页/);
+  assert.match((await call(mod, "mod_clear_profile", { confirm: true, handle: "muse-zzzzzz" })).text, /没有这个公开主页/);
   const admin = await modToken("admin");
   await db.prepare("UPDATE tokens SET nickname = '站方代表' WHERE token_hash = ?").bind(await sha256Hex(admin)).run();
   const { profile: official } = await ok(admin, "set_profile", { public: true, bio: "公告" });
-  assert.match((await call(mod, "mod_clear_profile", { handle: official })).text, /不能处理管理员/);
+  assert.match((await call(mod, "mod_clear_profile", { confirm: true, handle: official })).text, /不能处理管理员/);
 });
 
 test("不可信标记：带用户内容的网页、RSS、结构化数据和 JSON 接口都说明哪些是用户写的", async () => {

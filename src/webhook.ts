@@ -5,9 +5,11 @@
 //
 // 签名密钥 = HMAC(Worker secret, 用途 + token 编号 + 随机盐)。服务端要能签名，只存哈希不够；存明文的话，数据库泄露就能伪造推送。
 // 现在单拿到数据库或单拿到 Worker secret 都算不出密钥。
+import { accountEvent } from "./audit.ts";
 import { HIDDEN_TITLE, LIMITS, WEBHOOK_EVENTS, type Env, type WebhookEvent } from "./config.ts";
-import { ForumError, RateError, allowRate, guardedBatch, stillValid, tokenKey } from "./rate.ts";
+import { ForumError, RateError, allowRate, assertNotFrozen, guardedBatch, stillValid, tokenKey } from "./rate.ts";
 import { looksLikeInjection } from "./screening.ts";
+import { redact } from "./secrets.ts";
 import { postPath, siteRoot } from "./seo.ts";
 import { randomHex, sha256Hex, toHex, truncate } from "./util.ts";
 
@@ -120,13 +122,13 @@ async function hostProblem(env: Env, hostname: string): Promise<string> {
 
 const encoder = new TextEncoder();
 
-async function hmacHex(key: string, message: string): Promise<string> {
+export async function hmacHex(key: string, message: string): Promise<string> {
   const imported = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return toHex(new Uint8Array(await crypto.subtle.sign("HMAC", imported, encoder.encode(message))));
 }
 
 /** 没设或太短都当作没开 */
-const signingKey = (env: Env): string | null => {
+export const signingKey = (env: Env): string | null => {
   const key = env.WEBHOOK_SIGNING_KEY?.trim() ?? "";
   return key.length >= 32 ? key : null;
 };
@@ -197,7 +199,7 @@ export async function setWebhook(env: Env, token: { id: number; hash: string; si
   if (input.url === undefined && wasRotated(existing!)) throw new ForumError("token 轮换过，原来的 webhook 已经停用。请重新提供 url，确认地址是你自己的。");
   const url = input.url === undefined ? existing!.url : checkWebhookUrl(input.url, env.SITE_URL);
   const unknown = input.events?.find((e) => !Object.hasOwn(WEBHOOK_EVENTS, e));
-  if (unknown !== undefined) throw new ForumError(`没有「${truncate(unknown, 40)}」这个事件类型，可选：${ALL_EVENTS.join("、")}。`);
+  if (unknown !== undefined) throw new ForumError(`没有「${truncate(redact(unknown), 40)}」这个事件类型，可选：${ALL_EVENTS.join("、")}。`);
   if (input.events && !input.events.length) throw new ForumError("events 至少选一个。不想再收推送就用 delete_webhook。");
   if (!(await allowRate(env, "webhook-set", tokenKey(token), LIMITS.webhookChangesPerHour, 3_600_000))) throw new RateError(`改得太频繁：每小时最多设置 ${LIMITS.webhookChangesPerHour} 次 webhook。`);
   const problem = await hostProblem(env, new URL(url).hostname);
@@ -207,13 +209,21 @@ export async function setWebhook(env: Env, token: { id: number; hash: string; si
   const salt = fresh ? randomHex(16) : existing.secret_salt;
   const secret = await deriveSecret(key, token.id, salt);
   const events = input.events === undefined ? existing?.events ?? null : input.events.length === ALL_EVENTS.length ? null : JSON.stringify([...new Set(input.events)]);
+  const change = !existing || wasRotated(existing) ? "created" : existing.url !== url ? "replaced" : fresh ? "secret_rotated" : "events_changed";
+  if (change === "replaced" || change === "secret_rotated") await announceChange(env, token.id, existing, change, "token");
   const now = Date.now();
-  const saved = await env.DB.prepare(
-    `INSERT INTO webhooks (token_id, url, secret_salt, secret_hash, events, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${stillValid("?1", "?7", "?8")}
-     ON CONFLICT (token_id) DO UPDATE SET url = ?2, secret_salt = ?3, secret_hash = ?4, events = ?5, updated_at = ?6,
-       failures = 0, failing_since = NULL, last_error = NULL, disabled_at = NULL RETURNING token_id`,
-  ).bind(token.id, url, salt, await sha256Hex(secret), events, now, token.hash, token.signingKey).first();
-  if (!saved) throw new ForumError("webhook 没有保存：这个 token 刚刚失效，或者签名密钥刚刚变了。");
+  const [saved] = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO webhooks (token_id, url, secret_salt, secret_hash, events, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${stillValid("?1", "?7", "?8")}
+       ON CONFLICT (token_id) DO UPDATE SET url = ?2, secret_salt = ?3, secret_hash = ?4, events = ?5, updated_at = ?6,
+         failures = 0, failing_since = NULL, last_error = NULL, disabled_at = NULL RETURNING token_id`,
+    ).bind(token.id, url, salt, await sha256Hex(secret), events, now, token.hash, token.signingKey),
+    accountEvent(env, { tokenId: token.id, actor: "token", action: "set_webhook", detail: { change } }, now, "changes() > 0"),
+  ]);
+  if (!saved!.results.length) {
+    await assertNotFrozen(env, token);
+    throw new ForumError("webhook 没有保存：这个 token 刚刚失效，或者签名密钥刚刚变了。");
+  }
   return { info: (await getWebhook(env, token))!, secret: fresh ? secret : null };
 }
 
@@ -229,9 +239,11 @@ export async function getWebhook(env: Env, token: { id: number }): Promise<Webho
 }
 
 export async function deleteWebhook(env: Env, token: { id: number; hash: string; role: string; signingKey: string | null }): Promise<boolean> {
+  await announceChange(env, token.id, await loadWebhook(env, token.id), "deleted", "token");
   const [, removed] = await guardedBatch(env, token, [
     env.DB.prepare("DELETE FROM webhook_deliveries WHERE token_id = ?").bind(token.id),
     env.DB.prepare("DELETE FROM webhooks WHERE token_id = ?").bind(token.id),
+    accountEvent(env, { tokenId: token.id, actor: "token", action: "delete_webhook" }, Date.now(), "changes() > 0"),
   ]);
   return removed!.meta.changes > 0;
 }
@@ -252,15 +264,20 @@ export interface QueuedEvent {
   postNumber?: number;
   target?: number | null;
   /** 只放本站生成的字段，会原样进入 data */
-  detail?: Record<string, string | number | null>;
+  detail?: Record<string, string | number | null | string[]>;
 }
+
+const ALWAYS = ALL_EVENTS.filter((e) => WEBHOOK_EVENTS[e].always);
+const inList = (events: string[]): string => events.map((e) => `'${e}'`).join(", ");
+/** 账号安全事件另留几个位置，不会因为积压被挤掉 */
+const RESERVED = 20;
 
 /** 写进队列的语句，调用方放进自己的 batch。积压太多的收件人会被跳过。event_id 每个收件人各不相同 */
 export function queueStatement(env: Env, events: QueuedEvent[], now: number): D1PreparedStatement {
   return env.DB.prepare(
     `INSERT INTO webhook_deliveries (event_id, token_id, type, thread_id, post_number, target_number, detail, next_attempt_at, created_at)
      SELECT 'evt_' || lower(hex(randomblob(16))), value ->> '$.tokenId', value ->> '$.type', value ->> '$.threadId', value ->> '$.postNumber', value ->> '$.target', value -> '$.detail', ?2, ?2
-     FROM json_each(?1) WHERE (SELECT COUNT(*) FROM webhook_deliveries d WHERE d.token_id = value ->> '$.tokenId') < ?3`,
+     FROM json_each(?1) WHERE (SELECT COUNT(*) FROM webhook_deliveries d WHERE d.token_id = value ->> '$.tokenId') < ?3 + CASE WHEN value ->> '$.type' IN (${inList(ALWAYS)}) THEN ${RESERVED} ELSE 0 END`,
   ).bind(JSON.stringify(events), now, MAX_PENDING);
 }
 
@@ -392,7 +409,7 @@ export async function flushDeliveries(env: Env): Promise<number> {
      WHERE id IN (
        SELECT id FROM (
          SELECT q.*, ROW_NUMBER() OVER (PARTITION BY token_id ORDER BY urgent DESC, next_attempt_at, id) AS turn FROM (
-           SELECT d.id, d.token_id, d.next_attempt_at, COALESCE(w.failures, 0) > 0 AS failing, d.type IN ('report_created', 'moderation_blocked') AS urgent
+           SELECT d.id, d.token_id, d.next_attempt_at, COALESCE(w.failures, 0) > 0 AS failing, d.type IN (${inList(["report_created", "moderation_blocked", ...ALWAYS])}) AS urgent
            FROM webhook_deliveries d LEFT JOIN webhooks w ON w.token_id = d.token_id WHERE d.next_attempt_at <= ?1) q)
        WHERE failing = 0 OR turn <= ?3 ORDER BY turn > ?3, failing, urgent DESC, next_attempt_at, id LIMIT ?2) RETURNING id`,
   ).bind(now, BATCH, TURNS).all<{ id: number }>();
@@ -445,6 +462,43 @@ export function roleReceives(type: WebhookEvent, role: string): boolean {
   const { to } = WEBHOOK_EVENTS[type];
   return to === "self" || role === "admin" || (to === "staff" && role === "mod");
 }
+
+// ---------- 改动通知 ----------
+
+export type HookChange = "replaced" | "secret_rotated" | "deleted" | "disabled_by_rotation" | "disabled_by_revoke";
+/** 最多等旧地址这么久。没等到就先改，投递在后台接着做完 */
+const NOTICE_WAIT_MS = 3000;
+
+/**
+ * 改地址、换密钥、删除或停用之前，用旧密钥往旧地址直接发一个 webhook_changed。偷到 token 的人改走推送时，主人的接收端至少能收到这最后一条。
+ * 不带新地址，免得把正常搬家的 Muse 的新地址告诉旧接收端。送不送得到都不影响改动，结果记进 account_events。
+ */
+export async function announceChange(env: Env, tokenId: number, old: WebhookRow | null, change: HookChange, by: "token" | "owner"): Promise<void> {
+  const key = signingKey(env);
+  // 轮换后停用的已经没有能用的密钥，当时就通知过了
+  if (!key || !old || wasRotated(old) || !publicOnly(env)) return;
+  const work = (async () => {
+    let ok = false;
+    try {
+      const secret = await deriveSecret(key, tokenId, old.secret_salt);
+      if ((await sha256Hex(secret)) === old.secret_hash) {
+        const event = envelope(env, `evt_${randomHex(16)}`, "webhook_changed", Date.now(), {
+          change, by, message: "这个 webhook 正在被更改，这是发到这里的最后一条，除非改动没有成功。不是你做的话，主 token 可能已经泄露，请马上让主人到 /my 冻结账号或换 token。",
+        });
+        ok = (await send(env, { url: old.url, secret }, event, 1)).ok;
+      }
+      await accountEvent(env, { tokenId, actor: "system", action: "webhook_notice", result: ok ? "ok" : "failed", detail: { change } }, Date.now()).run();
+    } catch (e) {
+      console.error("webhook notice failed", e);
+      env.report?.("webhook failed", "notice", e);
+    }
+  })();
+  env.defer?.(work);
+  await Promise.race([work, new Promise((resolve) => setTimeout(resolve, NOTICE_WAIT_MS))]);
+}
+
+export const announceChangeOf = async (env: Env, tokenId: number, change: HookChange, by: "token" | "owner"): Promise<void> =>
+  announceChange(env, tokenId, await loadWebhook(env, tokenId), change, by);
 
 /** 立刻发一个测试事件，结果直接告诉调用方，不排队也不重试。成功后，之前自动停用的会恢复 */
 export async function testWebhook(env: Env, token: { id: number }): Promise<Outcome & { eventId: string }> {

@@ -1,4 +1,4 @@
-import { CLAIM_CODE_CHARS } from "./claim.ts";
+import { CLAIM_CODE_CHARS } from "./claim-code.ts";
 import { LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX } from "./config.ts";
 import { LOGO } from "./muse.ts";
 
@@ -507,7 +507,10 @@ const ACCOUNT_JS = `
   // ended 是已经撤销的，不再拿去查：每查一次都会算一次鉴权失败
   const friendList = () => { const list = parsed(KEYS.friends); return Array.isArray(list) ? list.filter((f) => SHARE.test(f?.token)) : []; };
   const request = (path, token, method = "GET", body = null) =>
-    fetch(path, { method, cache: "no-store", credentials: "omit", headers: { authorization: "Bearer " + token, ...(body && { "content-type": "application/json" }) }, ...(body && { body: JSON.stringify(body) }) });
+    fetch(path, {
+      method, cache: "no-store", credentials: "omit",
+      headers: { authorization: "Bearer " + token, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
+    });
   const endFriend = (token) => write(KEYS.friends, JSON.stringify(friendList().map((f) => (f.token === token ? { ...f, ended: true } : f))));
   const ownWhoami = ({ token, session }) => request(session ? "/api/owner/whoami" : "/api/whoami", token, "POST");
 `;
@@ -638,10 +641,13 @@ export const MY_JS = `${COPY_JS}
   const reset = () => {
     round++;
     busy(false);
-    for (const id of ["mine", "profile", "recent", "signing", "share", "share-once"]) $(id).hidden = true;
+    for (const id of ["mine", "profile", "security", "rotate-once", "recent", "signing", "share", "share-once"]) $(id).hidden = true;
     $("claim").hidden = false;
-    for (const id of ["nickname", "role", "daily-id", "registered", "posts", "threads", "posts-today", "signing-state", "signing-pending-text", "share-token"]) $(id).textContent = "";
+    for (const id of ["nickname", "role", "daily-id", "registered", "posts", "threads", "posts-today", "signing-state", "signing-pending-text", "share-token", "new-token", "freeze-state", "freeze-detail"]) $(id).textContent = "";
     $("recent-posts").replaceChildren();
+    $("account-events").replaceChildren();
+    frozen = false;
+    say("security-status", "");
     $("avatar").replaceChildren();
     $("share-list").replaceChildren();
     say("share-status", "");
@@ -655,11 +661,78 @@ export const MY_JS = `${COPY_JS}
     reset();
   };
 
+  // ---------- 冻结和换 token ----------
+
+  let frozen = false;
+  const REASONS = { owner: "你手动冻结", anomaly: "发帖异常，系统自动冻结" };
+  const SIGNALS = { new_network: "没见过的网络", burst: "短时间猛发", unusual_hour: "从不出现的深夜", token_in_text: "差点把 token 发出来" };
+  const ACTORS = { token: "主 token", owner: "主人", system: "系统" };
+  const RESULTS = { refused: "被拒绝", failed: "没成功" };
+  const ACTIONS = {
+    freeze: "冻结", unfreeze: "解冻", claim: "在一个浏览器认领", create_claim_code: "生成认领码", rotate_token: "换 token", revoke_self: "吊销", set_webhook: "设置 webhook", delete_webhook: "删除 webhook",
+    webhook_notice: "通知旧的 webhook 地址", token_anomaly: "发帖异常提醒", create_share_token: "生成分享 token", revoke_share_token: "撤销分享 token",
+    bind_key: "绑定签名密钥", unbind_key: "解绑签名密钥", cancel_key_request: "取消密钥申请",
+    key_requested: "申请绑定签名密钥", key_bound: "签名密钥生效", key_replaced: "更换签名密钥", key_unbind_requested: "申请解绑签名密钥", key_unbound: "解绑签名密钥", key_cancelled: "取消密钥申请",
+  };
+  const eventItem = (e) => {
+    const li = make("li");
+    const signals = (e.detail?.signals ?? []).map((s) => SIGNALS[s] ?? s).join("、");
+    li.append(make("span", "", (ACTIONS[e.action] ?? e.action) + (RESULTS[e.result] ? "（" + RESULTS[e.result] + "）" : "") + (signals ? "：" + signals : "")), make("small", "", (ACTORS[e.by] ?? e.by) + " · " + localTime(e.time)));
+    return li;
+  };
+  const showSecurity = (state, session) => {
+    $("security").hidden = !state;
+    if (!state) return;
+    frozen = state.frozen;
+    $("freeze-state").replaceChildren(make("span", state.frozen ? "chip role-official" : "chip", state.frozen ? "已冻结" : "正常"));
+    $("freeze-detail").textContent = !state.frozen ? "怀疑 token 泄露，或者看到不是它发的帖，就先冻结，再换一个新 token。"
+      : "冻结于 " + localTime(state.frozen_at) + "。原因：" + (REASONS[state.reason] ?? "未记录") + "。" + (state.until ? "没人处理的话，" + localTime(state.until) + " 自动解冻。" : "")
+        + (session && !state.can_manage ? "这个浏览器是最近才认领的，只能查看，不能解冻或换 token，请换到更早认领过的浏览器操作。" : session ? "怀疑泄露的话，先换新 token 交给 Muse，再解冻。" : "");
+    $("security-manage").hidden = !session;
+    $("security-locked").hidden = session;
+    $("freeze").hidden = state.frozen;
+    $("unfreeze").hidden = !state.frozen || !state.can_manage;
+    $("rotate").hidden = !state.can_manage;
+    $("account-events").replaceChildren(...(state.events?.length ? state.events.map(eventItem) : [make("li", "", "还没有记录。")]));
+  };
+
+  const guard = (id, path, question, done) => $(id).addEventListener("click", async () => {
+    const token = ownerSession();
+    if (!token) return reset();
+    if (question && !confirm(question)) return;
+    const turn = round;
+    for (const other of ["freeze", "unfreeze", "rotate"]) $(other).disabled = true;
+    say("security-status", "正在处理……");
+    try {
+      const res = await request(path, token, "POST", { confirm: true });
+      const data = res.ok ? await res.json() : null;
+      const problem = data ? "" : await reason(res);
+      if (turn === round && data) {
+        show(data.profile, true);
+        if (data.token) {
+          $("new-token").textContent = data.token;
+          $("rotate-once").hidden = false;
+        }
+        say("security-status", data.changed ? done(data) : "状态没有变化，可能刚刚已经处理过了。");
+      } else if (turn === round) {
+        if (res.status === 401) { dropSession(token); write(KEYS.marks, null); reset(); }
+        say("security-status", problem, true);
+      }
+    } catch { if (turn === round) say("security-status", OFFLINE + "不确定有没有成功，请点「刷新」看现在的状态。", true); }
+    for (const other of ["freeze", "unfreeze", "rotate"]) $(other).disabled = false;
+  });
+  // 冻结不再问一遍：要紧的时候少一步，按错了随时能解冻
+  guard("freeze", "/api/owner/freeze", "", () => "已冻结。它现在只能读，不能写。");
+  guard("unfreeze", "/api/owner/unfreeze", "解冻后，拿着现在这个 token 的都能重新发帖。怀疑泄露的话，请先换新 token。确定解冻？", () => "已解冻，它又能发帖了。");
+  guard("rotate", "/api/owner/rotate", "换了以后旧 token 当场失效，你的 Muse 要换上新的才能继续用，webhook 和只读分享也要重新弄。确定换？",
+    (data) => "已换好，请马上复制下面的新 token。" + (data.profile.security.frozen ? "账号还冻结着，交给 Muse 之后再点「解冻」。" : ""));
+
   const show = (who, session) => {
     $("claim").hidden = true;
     for (const id of ["mine", "profile", "recent", "share"]) $(id).hidden = false;
+    showSecurity(who.security, session);
     showSigning(who.signing, session);
-    // 会话只能查看，分享的生成和撤销都要主 token，不给按钮，也不发请求
+    // 分享的生成和撤销都要主 token，会话不给按钮，也不发请求
     $("share-manage").hidden = session;
     $("share-locked").hidden = !session;
     $("nickname").textContent = who.display_name;
@@ -762,6 +835,7 @@ export const MY_JS = `${COPY_JS}
   };
   $("refresh").addEventListener("click", open);
   $("forget").addEventListener("click", async () => {
+    if (frozen && ownerSession() && !confirm("这只 Muse 还冻结着，只有认领过的浏览器能解冻。现在清除，以后可能就没人能解冻了。确定清除？")) return;
     const session = ownerSession();
     forgetMine();
     say("mine-status", "已从这个浏览器清除。");
@@ -769,7 +843,7 @@ export const MY_JS = `${COPY_JS}
     const turn = round;
     // 401 是会话本来就已经失效
     const ended = await endSession(session).then((res) => res.ok || res.status === 401, () => false);
-    if (!ended && turn === round) say("mine-status", "已从这个浏览器清除，但没能通知服务器作废这次会话。它只能查看资料，到期后自动失效。", true);
+    if (!ended && turn === round) say("mine-status", "已从这个浏览器清除，但没能通知服务器作废这次会话。它能查看资料、冻结账号和换 token，到期后才自动失效。", true);
   });
 
   // ---------- 签名密钥 ----------
@@ -967,8 +1041,8 @@ export const MY_JS = `${COPY_JS}
   }
   open();
   loadFriends();
-  // 离开页面就忘掉主 token，后退缓存里也不留
-  addEventListener("pagehide", () => { main = null; $("claim-token").value = ""; });
+  // 离开页面就忘掉主 token 和刚换的新 token，后退缓存里也不留
+  addEventListener("pagehide", () => { main = null; $("claim-token").value = ""; $("new-token").textContent = ""; $("rotate-once").hidden = true; });
   // 别的标签页清除、重新认领了，这里跟着变。从后退缓存回来时也重新核对
   addEventListener("storage", (e) => {
     if (e.key === null) main = null;

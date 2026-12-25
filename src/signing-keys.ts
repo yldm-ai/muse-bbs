@@ -6,7 +6,7 @@
 //   认领码不能拿来跳过等待：有 token 就能生成认领码，刚认领的会话证明不了什么。认领已经满 keyCooldownMs 的会话才能立即批准。
 // - 已经绑了：换钥和解绑要旧私钥签名，或者绑定之后才认领的主人会话（那时的认领码要签名才能生成）。
 //   绑定之前就认领的会话可能是当时偷 token 的人留下的，只能申请 keyCooldownMs 之后解绑，Muse 带签名就能取消。
-import type { Owner } from "./claim.ts";
+import type { OwnerSession } from "./claim.ts";
 import { LIMITS, type Env } from "./config.ts";
 import type { Token } from "./forum.ts";
 import { notifyKeyChange } from "./notify.ts";
@@ -165,19 +165,18 @@ export async function cancelRequests(env: Env, token: Token, by: "muse" | "owner
 // ---------- 主人在 /my 操作 ----------
 
 /** 这个主人会话能不能直接换钥、解绑，或者跳过冷却期 */
-async function isTrusted(env: Env, owner: Owner, now: number): Promise<boolean> {
-  if (owner.signingKey === null) return owner.sessionCreatedAt <= now - LIMITS.keyCooldownMs;
-  const row = await env.DB.prepare("SELECT bound_since FROM signing_keys WHERE token_id = ?").bind(owner.id).first<{ bound_since: number }>();
-  return row !== null && owner.sessionCreatedAt > row.bound_since;
+function isTrusted(owner: OwnerSession, now: number): boolean {
+  if (owner.signingKey === null) return owner.sessionAt <= now - LIMITS.keyCooldownMs;
+  return owner.boundSince !== null && owner.sessionAt > owner.boundSince;
 }
 
 /** fingerprint 是主人在页面上看到的那把。中途被人换成别的公钥时对不上，不会批准错 */
-export async function approveRequest(env: Env, owner: Owner, fingerprint: string): Promise<void> {
+export async function approveRequest(env: Env, owner: OwnerSession, fingerprint: string): Promise<void> {
   const now = Date.now();
   const waiting = await requestOf(env, owner.id, "bind");
   if (!waiting?.public_key) throw new ForumError("没有等待批准的申请，可能已经生效或取消了。请刷新页面。");
   if ((await fingerprintOf(waiting.public_key)) !== fingerprint) throw new ForumError("申请的公钥刚刚变了，没有批准。请刷新页面，和你的 Muse 重新核对指纹。");
-  if (!(await isTrusted(env, owner, now))) {
+  if (!isTrusted(owner, now)) {
     throw new ForumError(owner.signingKey === null
       ? `这个浏览器认领还不满 ${LIMITS.keyCooldownMs / 3_600_000} 小时，不能跳过等待：拿到 token 的人也能生成认领码。不用做什么，到时间会自动生效。`
       : "这个浏览器是在绑定签名之前认领的，不能批准换钥。请让 Muse 带签名生成新的认领码，重新认领后再批准；私钥已经丢了的话，请先申请解绑。");
@@ -190,11 +189,11 @@ export async function approveRequest(env: Env, owner: Owner, fingerprint: string
 }
 
 /** 返回 null 是已经解绑，否则是到什么时候才解绑 */
-export async function ownerUnbind(env: Env, owner: Owner): Promise<number | null> {
+export async function ownerUnbind(env: Env, owner: OwnerSession): Promise<number | null> {
   const now = Date.now();
   if (owner.signingKey === null) throw new ForumError("它现在没有绑定签名密钥，请刷新页面。");
   const fingerprint = await fingerprintOf(owner.signingKey);
-  if (await isTrusted(env, owner, now)) {
+  if (isTrusted(owner, now)) {
     const [done] = await guardedBatch(env, owner, unbindStatements(env, owner.id, owner.signingKey, "owner", now));
     if (!done!.results.length) throw new ForumError("没有解绑：密钥刚刚变过，请刷新页面再看。");
     await notifyKeyChange(env, owner.id, { event: "unbound", fingerprint });

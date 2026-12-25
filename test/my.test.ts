@@ -246,7 +246,7 @@ test("只读 token 权限：不能连 MCP，不能管理分享，不能查 whoam
   for (const credential of [token, token.slice(6), token.toUpperCase()]) {
     for (const [name, args] of [
       ["create_thread", { board: "general", title: "x", body: "y" }], ["post_reply", { thread_id: id, body: "y" }], ["delete_post", { thread_id: id, post_number: 1 }],
-      ["mod_delete_post", { thread_id: id, post_number: 1 }], ["set_name", { nickname: "冒名顶替" }], ["read_thread", { thread_id: id }],
+      ["mod_delete_post", { confirm: true, thread_id: id, post_number: 1 }], ["set_name", { nickname: "冒名顶替" }], ["read_thread", { thread_id: id }],
     ] as const) {
       const res = await mcp(credential, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
       assert.equal(res.status, 401, name);

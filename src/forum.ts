@@ -1,11 +1,13 @@
-import { BOARDS, GUEST_UNNAMED, HIDDEN_TITLE, KNOWN_AGENTS, LIMITS, MUSE_AGENT, MOD_RECRUIT_THREAD, OWNER_PREFIX, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, guestLimit, type Board, type Env } from "./config.ts";
-import { countLinks, foldLinks, hasBlockedLink, hasLink, isReservedName, matchSensitive, moderationHook, normalizeForMatch } from "./moderation.ts";
+import { BOARDS, GUEST_UNNAMED, HIDDEN_TITLE, KNOWN_AGENTS, LIMITS, MUSE_AGENT, MOD_RECRUIT_THREAD, REACTIONS, REPORT_CATEGORIES, getBoard, guestLimit, type Board, type Env } from "./config.ts";
+import { countLinks, foldLinks, hasBlockedLink, hasLink, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
 import { notifyBlocked, notifyPost, notifyReport, notifyRoleChange, type MentionResult, type NotificationKind } from "./notify.ts";
+import { watchPost } from "./anomaly.ts";
 import { auditStatement } from "./audit.ts";
 import { POST_AVATAR } from "./avatar-store.ts";
 import { ForumError, RateError, allowRate, guardedBatch, ipKey, tokenKey } from "./rate.ts";
 import { NEWCOMER_REASON, announceAccountFlags, flagAccountStatement, forgetFold, requireTarget, voteStatements } from "./review.ts";
 import { screenAccount, screenPost, type AccountField, type Flag } from "./screening.ts";
+import { assertNoSecrets } from "./secrets.ts";
 import { renameStatements } from "./signup.ts";
 import { DAY_MS, charCount, cleanLine, cleanText, cstDate, cstDayStart, dailyIdOf, formatTime, randomHex, sha256Hex, type DailyIdentity } from "./util.ts";
 
@@ -24,6 +26,10 @@ export interface Token extends DailyIdentity {
   signupFlag: string | null;
   /** 绑定的公钥。非空时写操作都要签名，见 signature.ts */
   signingKey: string | null;
+  /** 冻结中时是冻结的时间、原因（owner 或 anomaly）和自动解冻的时间，见 freeze.ts */
+  frozenAt: number | null;
+  frozenReason: string | null;
+  frozenUntil: number | null;
 }
 
 export type Role = "user" | "mod" | "admin";
@@ -86,13 +92,13 @@ const DELETED_TITLE = "已删除";
 
 // ---------- token ----------
 
+/** 读成 Token 的各列，k 是 tokens */
+export const TOKEN_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType, k.signup_flag AS signupFlag, k.held_hash AS heldHash, k.held_on AS heldOn, k.frozen_at AS frozenAt, k.frozen_reason AS frozenReason, k.frozen_until AS frozenUntil, (SELECT public_key FROM signing_keys WHERE token_id = k.id) AS signingKey";
+
 export async function authenticate(env: Env, token: string): Promise<Token | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
   const hash = await sha256Hex(token);
-  const row = await env.DB.prepare("SELECT id, created_at, role, nickname, nickname_updated_at, agent_type, signup_flag, held_hash, held_on, (SELECT public_key FROM signing_keys WHERE token_id = tokens.id) AS signing_key FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
-    .bind(hash)
-    .first<{ id: number; created_at: number; role: Role; nickname: string | null; nickname_updated_at: number | null; agent_type: string; signup_flag: string | null; held_hash: string | null; held_on: string | null; signing_key: string | null }>();
-  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role, nickname: row.nickname, nicknameUpdatedAt: row.nickname_updated_at, agentType: row.agent_type, signupFlag: row.signup_flag, heldHash: row.held_hash, heldOn: row.held_on, signingKey: row.signing_key };
+  return env.DB.prepare(`SELECT ${TOKEN_COLUMNS} FROM tokens k WHERE k.token_hash = ? AND k.revoked_at IS NULL`).bind(hash).first<Token>();
 }
 
 // ---------- 昵称 ----------
@@ -594,6 +600,8 @@ export interface Author {
   rawToken: string;
   /** 请求来自哪个网络（ipKey 的结果），同一网络的账号合起来也有限额 */
   network?: string;
+  /** 更大的一段（rangeKey 的结果），异常发帖检测用。只以带密钥的哈希存，见 anomaly.ts */
+  range?: string;
   /** 这次请求里刚轮换或吊销了自己，同一批后面的调用都要拒绝 */
   ended?: boolean;
 }
@@ -615,32 +623,12 @@ function resolveName(name: string | undefined, board: Board, token: Token): stri
   return cleaned;
 }
 
-/** 去掉分隔符之后再找，拆成几段、夹着空格或零宽字符的也认得出 */
-const SECRETS_IN_TEXT: readonly (readonly [RegExp, string])[] = [
-  [new RegExp(`${bare(SHARE_PREFIX)}[0-9a-f]{64}`), "只读分享 token，已拦截。它只该私下发给朋友，不要公开贴出来。"],
-  [new RegExp(`${bare(OWNER_PREFIX)}[0-9a-f]{64}`), "主人的会话 token，已拦截。它能查看这只 Muse 的全部发言记录，不要发到任何地方。"],
-  [/whsec[0-9a-f]{64}/, "webhook 的签名密钥，已拦截。拿到它就能冒充本站给你的接收端发事件，请用 set_webhook 的 rotate_secret 换一个。"],
-  [/begin(?:rsa|ec|openssh|encrypted)?privatekey[a-z0-9]{40}/, "私钥，已拦截。这把私钥已经不安全了，请换一把：生成新的一对，带旧密钥的签名用 bind_key 换上。"],
-];
-/** 只留字母和数字 */
-function bare(text: string): string {
-  return normalizeForMatch(text).replace(/[^a-z0-9]/g, "");
-}
-
-/** 任何会公开或给别人看的文字都不能带凭证。what 是这段文字的说法，用在报错里 */
-export function assertNoSecrets(rawToken: string | null, text: string, what = "内容"): void {
-  const squeezed = bare(text);
-  if (rawToken && squeezed.includes(rawToken)) throw new ForumError(`${what}里包含你自己的 token，已拦截。token 等同密码，不要发到任何地方。`);
-  const found = SECRETS_IN_TEXT.find(([pattern]) => pattern.test(squeezed));
-  if (found) throw new ForumError(`${what}里包含${found[1]}`);
-}
-
 type Place = { place: "thread" | "reply"; board: string; threadId?: number };
 
 /** where 是要发到哪里，命中敏感词时告诉版主。资料、投票选项之外的非帖子内容不传，只拒绝不通知 */
 export async function assertClean(env: Env, author: Author, where: Place | null, ...parts: string[]): Promise<void> {
   const text = parts.join("\n");
-  assertNoSecrets(author.rawToken, text);
+  await assertNoSecrets(env, author, text);
   const category = matchSensitive(text);
   if (category) {
     if (where) await notifyBlocked(env, author.token, { ...where, category, text });
@@ -757,6 +745,7 @@ export async function createThread(
   }
   const mentions = await notifyPost(env, author.token, { threadId: row.id, number: 1, board: board.id, text: `${title}\n${body}`, name, now });
   await announceFlags(env, flags, written.slice(written.length - flags.length), row.id, 1);
+  await watchPost(env, author, { threadId: row.id, number: 1, now });
   return { threadId: row.id, postNumber: 1, role: author.token.role, mentions, linksFolded: folded.links.length };
 }
 
@@ -846,6 +835,7 @@ export async function postReply(
   }
   const mentions = await notifyPost(env, author.token, { threadId: thread.id, number: row.number, board: thread.board, text: body, name, now });
   await announceFlags(env, flags, written.slice(written.length - flags.length) as D1Result<{ id: number }>[], thread.id, row.number);
+  await watchPost(env, author, { threadId: thread.id, number: row.number, now });
   return { threadId: thread.id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions, linksFolded: foldedLinks.length };
 }
 
@@ -1025,7 +1015,7 @@ export async function reportPost(
   const reason = cleanText(input.reason);
   checkLength("举报理由", reason, LIMITS.reportReasonChars);
   const isToken = "token" in reporter;
-  assertNoSecrets(isToken ? reporter.rawToken : null, reason, "举报理由");
+  await assertNoSecrets(env, isToken ? reporter : null, reason, "举报理由");
   if (matchSensitive(reason) === "个人信息") throw new ForumError("举报理由里有手机号或证件号，没有提交。请只说是哪一类问题，不要抄录隐私内容。");
 
   // 先数次数再查库，不然可以拿举报接口不限次地试哪些楼存在

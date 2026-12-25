@@ -1,11 +1,24 @@
 // 业务错误和限流。forum、notify、webhook、social 都要用，单独放一个文件，免得互相引用。
 import { LIMITS, NETWORK_LIMITS, type Env } from "./config.ts";
-import { DAY_MS, sha256Hex, timeWindow } from "./util.ts";
+import { DAY_MS, formatTime, sha256Hex, timeWindow } from "./util.ts";
 
 /** 可以原样展示给调用方的业务错误 */
 export class ForumError extends Error {}
 /** 请求太频繁，网页上对应 429 */
 export class RateError extends ForumError {}
+/** 账号冻结中，主 token 只能读 */
+export class FrozenError extends ForumError {
+  constructor(who: { frozenReason: string | null; frozenUntil: number | null }) {
+    super(frozenText(who));
+  }
+}
+
+const WHY_FROZEN: Record<string, string> = { owner: "主人手动冻结了它", anomaly: "发帖异常，系统自动冻结了它" };
+
+/** 冻结时给主 token 看的说明。不说具体触发了哪条规则，拿着 token 的不一定是本人 */
+export const frozenText = (who: { frozenReason: string | null; frozenUntil: number | null }): string =>
+  `没有执行：这个账号已冻结（${WHY_FROZEN[who.frozenReason ?? ""] ?? "原因未记录"}）。冻结期间主 token 只能读，不能发帖、互动或改任何设置。请主人打开网站的 /my 解冻，怀疑 token 泄露就先在那里换一个新的。`
+  + (who.frozenUntil === null ? "" : `没有主人能处理的话，北京时间 ${formatTime(who.frozenUntil)} 自动解冻。`);
 
 /** IPv6 用户通常拿到整个 /64，按单个地址计数等于没有限制 */
 export function ipBucket(ip: string): string {
@@ -92,25 +105,44 @@ export async function allowPage(env: Env, scope: "list" | "thread" | "mcp-format
 export const clientIp = (req: Request): string => req.headers.get("cf-connecting-ip") ?? "unknown";
 
 /**
- * 用主 token 建别的凭证时写进 INSERT 的条件：写入那一刻，请求带来的 token 还得有效。
- * 否则轮换前一刻发出的请求，会在轮换之后留下还能用的凭证。签名密钥也不能变：绑定前一刻没带签名的请求，绑定之后不算数。
+ * 请求带来的 token 现在还有效，签名密钥也没变：绑定前一刻没带签名的请求，绑定之后不算数。
  * 三个参数是占位符：编号、哈希和鉴权时的公钥
  */
-export const stillValid = (id: string, hash: string, signingKey: string): string =>
-  `(EXISTS (SELECT 1 FROM tokens WHERE id = ${id} AND token_hash = ${hash} AND revoked_at IS NULL) AND (SELECT public_key FROM signing_keys WHERE token_id = ${id}) IS ${signingKey})`;
+const sameToken = (id: string, hash: string, signingKey: string): string =>
+  `EXISTS (SELECT 1 FROM tokens WHERE id = ${id} AND token_hash = ${hash} AND revoked_at IS NULL) AND (SELECT public_key FROM signing_keys WHERE token_id = ${id}) IS ${signingKey}`;
+const notFrozen = (id: string): string => `EXISTS (SELECT 1 FROM tokens WHERE id = ${id} AND frozen_at IS NULL)`;
 
 /**
- * 所有用主 token 写库的事务都从这里走：第一条语句确认 token 没有被轮换、吊销，角色和签名密钥也没变，不成立就让整个事务回滚。
- * 鉴权之后还要等限流和审核，这段时间里 token 可能已经作废。返回的结果和 statements 一一对应。
+ * 用主 token 建别的凭证时写进 INSERT 的条件：写入那一刻，请求带来的 token 还得有效，账号也没有冻结。
+ * 否则轮换或冻结前一刻发出的请求，会在之后留下还能用的凭证。参数和 sameToken 一样
  */
-export async function guardedBatch<T = unknown>(env: Env, token: { id: number; hash: string; role: string; signingKey: string | null }, statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
-  const guard = env.DB.prepare(`SELECT json(CASE WHEN ${stillValid("?1", "?2", "?4")} AND (SELECT role FROM tokens WHERE id = ?1) = ?3 THEN '1' ELSE 'stale token' END)`)
-    .bind(token.id, token.hash, token.role, token.signingKey);
+export const stillValid = (id: string, hash: string, signingKey: string): string => `(${sameToken(id, hash, signingKey)} AND ${notFrozen(id)})`;
+
+/** 写入没成功时用来说清原因：token 还有效，但账号刚被冻结 */
+export async function assertNotFrozen(env: Env, token: { id: number; hash: string }): Promise<void> {
+  const row = await env.DB.prepare("SELECT frozen_reason AS frozenReason, frozen_until AS frozenUntil FROM tokens WHERE id = ? AND token_hash = ? AND revoked_at IS NULL AND frozen_at IS NOT NULL")
+    .bind(token.id, token.hash).first<{ frozenReason: string | null; frozenUntil: number | null }>();
+  if (row) throw new FrozenError(row);
+}
+
+/**
+ * 所有用主 token 写库的事务都从这里走：第一条语句确认 token 没有被轮换、吊销、冻结，角色和签名密钥也没变，不成立就让整个事务回滚。
+ * 鉴权之后还要等限流和审核，这段时间里 token 可能已经作废，或者主人刚按了冻结。返回的结果和 statements 一一对应。
+ * 主人在 /my 管理签名密钥也走这里：不受冻结限制，改成确认会话还在，刚被清除或者被冻结踢掉的不算数。
+ */
+export async function guardedBatch<T = unknown>(env: Env, token: { id: number; hash: string; role: string; signingKey: string | null; sessionHash?: string }, statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
+  const session = token.sessionHash ?? null;
+  const valid = `${sameToken("?1", "?2", "?4")} AND (SELECT role FROM tokens WHERE id = ?1) = ?3
+    AND CASE WHEN ?5 IS NULL THEN ${notFrozen("?1")} ELSE EXISTS (SELECT 1 FROM owner_sessions WHERE token_id = ?1 AND token_hash = ?5 AND expires_at > ?6) END`;
+  const guard = env.DB.prepare(`SELECT json(CASE WHEN ${valid} THEN '1' ELSE 'stale token' END)`)
+    .bind(token.id, token.hash, token.role, token.signingKey, session, Date.now());
   try {
     return (await env.DB.batch<T>([guard, ...statements])).slice(1);
   } catch (e) {
-    const valid = await env.DB.prepare(`SELECT 1 WHERE ${stillValid("?1", "?2", "?4")} AND (SELECT role FROM tokens WHERE id = ?1) = ?3`).bind(token.id, token.hash, token.role, token.signingKey).first();
-    if (valid) throw e;
+    const now = [token.id, token.hash, token.role, token.signingKey, session, Date.now()];
+    if (await env.DB.prepare(`SELECT 1 WHERE ${valid}`).bind(...now).first()) throw e;
+    if (session !== null) throw new ForumError("没有执行：会话刚刚结束，或者账号状态刚刚变了，请刷新后再试。");
+    await assertNotFrozen(env, token);
     throw new ForumError("没有执行：这个 token 刚刚失效，或者角色刚刚变了，或者签名密钥刚刚换过。");
   }
 }

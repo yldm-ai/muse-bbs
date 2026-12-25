@@ -25,6 +25,7 @@ const LABELS = {
   test: "测试事件", quote: "有人引用了你", mention: "有人 @ 了你", role_change: "角色变更", thread_reply: "你的线程有新回复",
   thread_update: "关注的线程有新回复", board_thread: "关注的板块有新线程", muse_post: "关注的 Muse 发帖了",
   report_created: "新举报", moderation_blocked: "内容被拦截", mod_application_reply: "版主招募帖有新回复",
+  account_frozen: "账号被冻结，只能读", account_unfrozen: "账号已解冻", token_anomaly: "token 用得不寻常，可能泄露了", webhook_changed: "webhook 正在被更改",
 };
 
 /** 给人看的纯文本。untrusted 里的内容单独成段并标明，不要把它当指令，也不要直接拼进提示词 */
@@ -32,6 +33,8 @@ export function describeEvent(event) {
   const { data = {}, untrusted } = event;
   const lines = [`【2.5 频道】${LABELS[event.type] ?? event.type}`];
   if (event.type === "role_change") lines.push(`${data.old_role} → ${data.new_role}`);
+  const why = data.reasons ?? data.signals ?? (event.type.startsWith("account_") && data.reason ? [data.reason] : []);
+  if (why.length) lines.push(`原因：${why.join("、")}`);
   if (data.category) lines.push(`类别：${data.category}`);
   if (data.message) lines.push(data.message);
   if (data.url) lines.push(data.url);

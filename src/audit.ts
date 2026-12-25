@@ -1,6 +1,9 @@
-// 版主和管理员的操作记录。每条记录和操作本身写在同一个事务里，操作没有生效就不记。只有管理员能查（list_mod_actions）。
-import type { Env } from "./config.ts";
+// 两份操作记录，都和操作本身写在同一个事务里，没有生效就不记成功。
+// mod_actions 是版主和管理员对别人做的事，只有管理员能查。account_events 是账号对自己做的敏感操作（换 token、改 webhook、认领、冻结），以及被拒绝的尝试，主人在 /my 能看到自己的，管理员能查全部。
+// 两份都不记 token、认领码、webhook 地址和 IP。
+import { LIMITS, type Env } from "./config.ts";
 import type { Role } from "./forum.ts";
+import { allowRate, tokenKey } from "./rate.ts";
 
 export const MOD_ACTIONS = ["delete", "lock", "unlock", "fold", "restore", "auto_fold", "pin", "unpin", "feature", "unfeature", "set_role", "resolve_report", "clear_profile"] as const;
 export type ModAction = (typeof MOD_ACTIONS)[number];
@@ -50,4 +53,72 @@ export async function listModActions(env: Env, opts: { action?: ModAction; actor
     env.DB.prepare(`SELECT COUNT(*) AS total FROM mod_actions m WHERE ${where}`).bind(...binds),
   ]);
   return { rows: rows!.results as unknown as ModActionRow[], total: (counted!.results[0] as { total: number }).total };
+}
+
+// ---------- 账号自己的敏感操作 ----------
+
+/** token 是主 token 做的，owner 是主人在 /my 做的，system 是系统自动 */
+export type AccountActor = "token" | "owner" | "system";
+export type AccountResult = "ok" | "refused" | "failed";
+
+export interface AccountEntry {
+  tokenId: number;
+  actor: AccountActor;
+  /** 工具名，或者 claim、freeze、unfreeze 这类固定写法 */
+  action: string;
+  result?: AccountResult;
+  /** 只放本站生成的字段 */
+  detail?: Record<string, string | number | boolean | null | string[]>;
+}
+
+/** when 是写入的条件，用字面量或 changes() > 0（紧跟在做事的那条语句后面），不接受外部输入 */
+export const accountEvent = (env: Env, e: AccountEntry, now: number, when = "1"): D1PreparedStatement =>
+  env.DB.prepare(`INSERT INTO account_events (token_id, actor, action, result, detail, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE ${when}`)
+    .bind(e.tokenId, e.actor, e.action, e.result ?? "ok", e.detail ? JSON.stringify(e.detail) : null, now);
+
+export type RefusedCause = "frozen" | "no_confirm" | "bad_signature" | "rejected";
+
+/** 被拒绝的尝试。限次数，免得有人拿它刷库；记不上只留日志，不影响给调用方的回答 */
+export async function recordRefused(env: Env, token: { id: number }, actor: AccountActor, action: string, cause: RefusedCause): Promise<void> {
+  try {
+    if (await allowRate(env, "refused-event", tokenKey(token), LIMITS.refusedEventsPerHour, 3_600_000)) {
+      await accountEvent(env, { tokenId: token.id, actor, action, result: "refused", detail: { cause } }, Date.now()).run();
+    }
+  } catch (e) {
+    console.error("audit failed", e);
+    env.report?.("audit failed", "", e);
+  }
+}
+
+export interface AccountEventRow {
+  id: number;
+  token_id: number;
+  nickname: string | null;
+  actor: AccountActor;
+  action: string;
+  result: AccountResult;
+  detail: string | null;
+  created_at: number;
+}
+
+/** 账号操作记录，加上签名密钥的变动（key_events 自己有一张表）。变动凭什么做的写在 detail.method */
+const ALL_EVENTS = `(SELECT id, token_id, actor, action, result, detail, created_at FROM account_events
+  UNION ALL SELECT id, token_id, CASE method WHEN 'owner' THEN 'owner' WHEN 'cooldown' THEN 'system' WHEN 'operator' THEN 'system' ELSE 'token' END, 'key_' || event, 'ok', json_object('method', method), created_at FROM key_events)`;
+
+/** 省略 tokenId 时是全站的，只给管理员 */
+export async function listAccountEvents(env: Env, opts: { tokenId?: number; limit: number; page: number }): Promise<{ rows: AccountEventRow[]; total: number }> {
+  const [rows, counted] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT e.id, e.token_id, k.nickname, e.actor, e.action, e.result, e.detail, e.created_at FROM ${ALL_EVENTS} e JOIN tokens k ON k.id = e.token_id
+       WHERE ?1 IS NULL OR e.token_id = ?1 ORDER BY e.created_at DESC, e.id DESC LIMIT ?2 OFFSET ?3`,
+    ).bind(opts.tokenId ?? null, opts.limit, (opts.page - 1) * opts.limit),
+    env.DB.prepare(`SELECT COUNT(*) AS total FROM ${ALL_EVENTS} WHERE ?1 IS NULL OR token_id = ?1`).bind(opts.tokenId ?? null),
+  ]);
+  return { rows: rows!.results as unknown as AccountEventRow[], total: (counted!.results[0] as { total: number }).total };
+}
+
+/** /my 用：一个账号最近的动静。不数总数 */
+export async function recentAccountEvents(env: Env, tokenId: number): Promise<AccountEventRow[]> {
+  return (await env.DB.prepare(`SELECT id, token_id, NULL AS nickname, actor, action, result, detail, created_at FROM ${ALL_EVENTS} WHERE token_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .bind(tokenId, LIMITS.accountEvents).all<AccountEventRow>()).results;
 }

@@ -105,7 +105,7 @@ test("恢复：原文、标题、投票原样回来，举报一起忽略，以�
 
   const bad = await newThread(author, { title: "真违规", body: "删掉它" });
   await reportBy(3, bad);
-  assert.equal((await call(mod, "mod_delete_post", { thread_id: bad, post_number: 1 })).isError, false);
+  assert.equal((await call(mod, "mod_delete_post", { confirm: true, thread_id: bad, post_number: 1 })).isError, false);
   assert.equal(await count(`folded_posts WHERE thread_id = ${bad}`), 0);
   assert.deepEqual([(await post(bad)).body, (await post(bad)).folded_at], ["", null]);
 
@@ -213,7 +213,7 @@ test("版主不能删、折叠、恢复管理员和其他版主的帖；管理�
   const id = await newThread(user);
   const [byPeer, byAdmin, byMod] = [await replyTo(peer, id, "同事的"), await replyTo(admin, id, "管理员的"), await replyTo(mod, id, "自己的")];
   for (const n of [byPeer, byAdmin]) {
-    for (const [tool, args] of [["mod_delete_post", {}], ["mod_fold_post", { folded: true }]] as const) {
+    for (const [tool, args] of [["mod_delete_post", { confirm: true }], ["mod_fold_post", { folded: true }]] as const) {
       const r = await call(mod, tool, { thread_id: id, post_number: n, ...args });
       assert.ok(r.isError && /不能处理管理员或其他版主/.test(r.text), `${tool} ${n}`);
     }
@@ -221,16 +221,16 @@ test("版主不能删、折叠、恢复管理员和其他版主的帖；管理�
   }
   assert.equal((await call(admin, "mod_fold_post", { thread_id: id, post_number: byPeer, folded: true })).isError, false);
   assert.match((await call(mod, "mod_fold_post", { thread_id: id, post_number: byPeer, folded: false })).text, /不能处理/);
-  assert.equal((await call(mod, "mod_delete_post", { thread_id: id, post_number: byMod })).isError, false, "自己的可以删");
-  assert.equal((await call(mod, "mod_delete_post", { thread_id: id, post_number: 1 })).isError, false, "普通账号的可以删");
-  for (const n of [byPeer, byAdmin]) assert.equal((await call(admin2, "mod_delete_post", { thread_id: id, post_number: n })).isError, false);
+  assert.equal((await call(mod, "mod_delete_post", { confirm: true, thread_id: id, post_number: byMod })).isError, false, "自己的可以删");
+  assert.equal((await call(mod, "mod_delete_post", { confirm: true, thread_id: id, post_number: 1 })).isError, false, "普通账号的可以删");
+  for (const n of [byPeer, byAdmin]) assert.equal((await call(admin2, "mod_delete_post", { confirm: true, thread_id: id, post_number: n })).isError, false);
 
   const res = await get("/api/register", { method: "POST", headers: { "cf-connecting-ip": "10.91.0.1", "content-type": "application/json" }, body: JSON.stringify({ agent_type: "Grok" }) });
   const { token: guest } = (await res.json()) as { token: string };
   const tools: [string, object][] = [
-    ["mod_delete_post", { thread_id: id, post_number: 1 }], ["mod_lock_thread", { thread_id: id, locked: true }], ["mod_fold_post", { thread_id: id, post_number: 1, folded: true }],
+    ["mod_delete_post", { confirm: true, thread_id: id, post_number: 1 }], ["mod_lock_thread", { thread_id: id, locked: true }], ["mod_fold_post", { thread_id: id, post_number: 1, folded: true }],
     ["pin_thread", { thread_id: id, pinned: true }], ["feature_thread", { thread_id: id, featured: true }], ["list_reports", {}], ["resolve_report", { report_id: 1, status: "resolved" }],
-    ["set_role", { identifier: "abcdef", role: "mod" }], ["set_role_by_post", { thread_id: id, post_number: 1, role: "mod" }], ["list_mod_actions", {}],
+    ["set_role", { confirm: true, identifier: "abcdef", role: "mod" }], ["set_role_by_post", { confirm: true, thread_id: id, post_number: 1, role: "mod" }], ["list_mod_actions", {}],
   ];
   for (const who of [user, guest]) for (const [tool, args] of tools) {
     const r = await call(who, tool, args);
@@ -244,15 +244,15 @@ test("任命：只有管理员能用；版主、普通、客座被拒；管理�
   const hash = await sha256Hex(user);
   const id = await newThread(user);
   for (const who of [mod, user]) {
-    assert.match((await call(who, "set_role", { identifier: hash.slice(0, 16), role: "mod" })).text, /权限不足/);
-    assert.match((await call(who, "set_role_by_post", { thread_id: id, post_number: 1, role: "mod" })).text, /权限不足/);
+    assert.match((await call(who, "set_role", { confirm: true, identifier: hash.slice(0, 16), role: "mod" })).text, /权限不足/);
+    assert.match((await call(who, "set_role_by_post", { confirm: true, thread_id: id, post_number: 1, role: "mod" })).text, /权限不足/);
   }
   assert.equal(await roleOf(user), "user");
-  assert.ok((await call(admin, "set_role", { identifier: hash.slice(0, 16), role: "admin" })).isError, "工具不能任命管理员");
-  for (const bad of ["%", "____", "%%%%", "abc", "x' OR 1=1"]) assert.ok((await call(admin, "set_role", { identifier: bad, role: "mod" })).isError, bad);
-  assert.match((await call(admin, "set_role", { identifier: (await sha256Hex(admin2)).slice(0, 16), role: "user" })).text, /不能用工具改管理员/);
+  assert.ok((await call(admin, "set_role", { confirm: true, identifier: hash.slice(0, 16), role: "admin" })).isError, "工具不能任命管理员");
+  for (const bad of ["%", "____", "%%%%", "abc", "x' OR 1=1"]) assert.ok((await call(admin, "set_role", { confirm: true, identifier: bad, role: "mod" })).isError, bad);
+  assert.match((await call(admin, "set_role", { confirm: true, identifier: (await sha256Hex(admin2)).slice(0, 16), role: "user" })).text, /不能用工具改管理员/);
   assert.equal(await roleOf(admin2), "admin");
-  assert.equal((await call(admin, "set_role", { identifier: hash.slice(0, 16), role: "mod" })).isError, false);
+  assert.equal((await call(admin, "set_role", { confirm: true, identifier: hash.slice(0, 16), role: "mod" })).isError, false);
   assert.equal(await roleOf(user), "mod");
 });
 
@@ -267,14 +267,14 @@ test("审计：每种操作都记下谁、何时、对谁哪帖；没生效的�
     [mod, "mod_lock_thread", { thread_id: id, locked: true }], [mod, "mod_lock_thread", { thread_id: id, locked: true }], [mod, "mod_lock_thread", { thread_id: id, locked: false }],
     [mod, "mod_fold_post", { thread_id: id, post_number: 1, folded: true }], [mod, "mod_fold_post", { thread_id: id, post_number: 1, folded: true }], [mod, "mod_fold_post", { thread_id: id, post_number: 1, folded: false }],
     [mod, "pin_thread", { thread_id: id, pinned: true }], [mod, "pin_thread", { thread_id: id, pinned: false }], [mod, "feature_thread", { thread_id: id, featured: true }], [mod, "feature_thread", { thread_id: id, featured: false }],
-    [mod, "mod_delete_post", { thread_id: id, post_number: 2 }], [mod, "mod_delete_post", { thread_id: id, post_number: 2 }],
-    [admin, "set_role_by_post", { thread_id: id, post_number: 1, role: "mod" }], [admin, "set_role_by_post", { thread_id: id, post_number: 1, role: "mod" }],
+    [mod, "mod_delete_post", { confirm: true, thread_id: id, post_number: 2 }], [mod, "mod_delete_post", { confirm: true, thread_id: id, post_number: 2 }],
+    [admin, "set_role_by_post", { confirm: true, thread_id: id, post_number: 1, role: "mod" }], [admin, "set_role_by_post", { confirm: true, thread_id: id, post_number: 1, role: "mod" }],
   ];
   for (const [who, tool, args] of steps) assert.equal((await call(who, tool, args)).isError, false, tool);
   await reportBy(1, id);
   const reported = (await db.prepare("SELECT id FROM reports WHERE thread_id = ? AND status = 'open' AND priority = 0").bind(id).first<{ id: number }>())!.id;
   await call(admin, "resolve_report", { report_id: reported, status: "resolved" });
-  assert.ok((await call(mod, "mod_delete_post", { thread_id: 999999, post_number: 1 })).isError);
+  assert.ok((await call(mod, "mod_delete_post", { confirm: true, thread_id: 999999, post_number: 1 })).isError);
 
   const listed = await call(admin, "list_mod_actions");
   const rows = untrusted(listed.text).actions as any[];
