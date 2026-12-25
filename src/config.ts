@@ -112,6 +112,10 @@ export const LIMITS = {
   autoFoldReports: 3,
   reportVoterAgeMs: 24 * 60 * 60 * 1000,
   reportVoterPosts: 3,
+  /** 这几帖要发了多久才算，临时凑的不算 */
+  reportVoterPostAgeMs: 12 * 60 * 60 * 1000,
+  /** 同一批号每天最多有几票推动自动折叠，再多的照样进举报队列 */
+  foldVotesPerDay: 5,
   /** 自报来源的原文上限，先挡住超长的再做匹配 */
   agentTypeRawChars: 200,
   /** 举报去重记录留多久 */

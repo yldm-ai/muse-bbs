@@ -5,9 +5,9 @@ import { auditStatement, type Actor } from "./audit.ts";
 import { LIMITS, type Env } from "./config.ts";
 import type { Role, Token } from "./forum.ts";
 import { notifyReport } from "./notify.ts";
-import { ForumError, guardedBatch } from "./rate.ts";
+import { ForumError, allowRate, guardedBatch, siteKey } from "./rate.ts";
 import type { Flag } from "./screening.ts";
-import { sha256Hex } from "./util.ts";
+import { DAY_MS, sha256Hex } from "./util.ts";
 
 export const FOLD_NOTICE = "【内容已折叠，等版主处理】";
 export const FOLD_NAME = "署名已折叠";
@@ -46,24 +46,32 @@ const foldStatements = (env: Env, actor: Actor, threadId: number, number: number
   env.DB.prepare("UPDATE threads SET title = ?3 WHERE id = ?1 AND ?2 = 1 AND EXISTS (SELECT 1 FROM folded_posts WHERE thread_id = ?1 AND post_number = 1)").bind(threadId, number, FOLD_NOTICE),
 ];
 
-/** 一个账号有没有几帖正常的帖子：没删、没折叠、线程没隐藏 */
+/** 一个账号有没有几帖正常的帖子：没删、没折叠、线程没隐藏，也不是刚凑的。?8 是最晚的发帖时间 */
 const HAS_POSTS = `(SELECT COUNT(*) FROM (SELECT 1 FROM posts p JOIN threads t ON t.id = p.thread_id
-  WHERE p.token_id = k.id AND p.deleted_at IS NULL AND p.folded_at IS NULL AND t.hidden = 0 LIMIT ${LIMITS.reportVoterPosts})) >= ${LIMITS.reportVoterPosts}`;
+  WHERE p.token_id = k.id AND p.deleted_at IS NULL AND p.folded_at IS NULL AND t.hidden = 0 AND p.created_at <= ?8 LIMIT ${LIMITS.reportVoterPosts})) >= ${LIMITS.reportVoterPosts}`;
+
+/** 够不够数。不同的号从同一网络投的只算一票：养号的网络可以分散，投票时也得分散 */
+const ENOUGH_VOTES = `(SELECT MIN(COUNT(*), COUNT(DISTINCT COALESCE(v.network, v.voter))) FROM report_votes v WHERE v.thread_id = ?1 AND v.post_number = ?2) >= ${LIMITS.autoFoldReports}`;
 
 /**
- * 记一票，够数就折叠。和举报写在同一个事务里，并发举报也只折叠一次。
- * 不算票的：网页访客（没有账号）、疑似批量注册的号、注册不满一天或没几帖正常帖子的号。同一网络陆续注册的一批号合起来算一票。
+ * 记一票，够数就折叠。和举报写在同一个事务里，并发举报也只折叠一次。network 是 ipKey 的结果。
+ * 不算票的：网页访客（没有账号）、疑似批量注册的号、注册不满一天或没几帖正常帖子的号、当天已经投满 foldVotesPerDay 票的。同一网络陆续注册的一批号、从同一网络投的，合起来算一票。
  * 举报本身照样进队列，只是不推动自动折叠。不自动折叠的：版主和管理员的帖、版主看过判定没问题的帖。
  */
-export async function voteStatements(env: Env, voterId: number, threadId: number, number: number, authorId: number, now: number): Promise<D1PreparedStatement[]> {
-  const voter = await env.DB.prepare("SELECT COALESCE(signup_cohort, 'token-' || id) AS cohort FROM tokens WHERE id = ?").bind(voterId).first<{ cohort: string }>();
+export async function voteStatements(env: Env, voter: Token, network: string | undefined, threadId: number, number: number, authorId: number, now: number): Promise<D1PreparedStatement[]> {
+  const { cohort } = (await env.DB.prepare("SELECT COALESCE(signup_cohort, 'token-' || id) AS cohort FROM tokens WHERE id = ?").bind(voter.id).first<{ cohort: string }>())!;
+  if (voter.role === "user" && !(await allowRate(env, "fold-vote-day", cohort, LIMITS.foldVotesPerDay, DAY_MS))) return [];
+  const site = network === undefined ? null : siteKey(network);
   return [
     env.DB.prepare(
-      `INSERT INTO report_votes (thread_id, post_number, voter, created_at)
-       SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM tokens k WHERE k.id = ?5 AND k.signup_flag IS NULL AND (k.role <> 'user' OR (k.created_at <= ?6 AND ${HAS_POSTS}))) ON CONFLICT DO NOTHING`,
-    ).bind(threadId, number, await sha256Hex(`report-vote|${threadId}|${number}|${voter!.cohort}`), now, voterId, now - LIMITS.reportVoterAgeMs),
+      `INSERT INTO report_votes (thread_id, post_number, voter, network, created_at)
+       SELECT ?1, ?2, ?3, ?7, ?4 WHERE EXISTS (SELECT 1 FROM tokens k WHERE k.id = ?5 AND k.signup_flag IS NULL AND (k.role <> 'user' OR (k.created_at <= ?6 AND ${HAS_POSTS}))) ON CONFLICT DO NOTHING`,
+    ).bind(
+      threadId, number, await sha256Hex(`report-vote|${threadId}|${number}|${cohort}`), now, voter.id, now - LIMITS.reportVoterAgeMs,
+      site === null ? null : await sha256Hex(`report-vote-network|${threadId}|${number}|${site}`), now - LIMITS.reportVoterPostAgeMs,
+    ),
     ...foldStatements(env, null, threadId, number, now, authorId,
-      `AND p.cleared_at IS NULL AND k.role = 'user' AND (SELECT COUNT(*) FROM report_votes v WHERE v.thread_id = ?1 AND v.post_number = ?2) >= ${LIMITS.autoFoldReports}`),
+      `AND p.cleared_at IS NULL AND k.role = 'user' AND ${ENOUGH_VOTES}`),
     env.DB.prepare(
       `INSERT INTO reports (thread_id, post_number, category, reason, source, created_at, priority)
        SELECT thread_id, number, 'other', ?3, 'system', ?4, 1 FROM posts WHERE thread_id = ?1 AND number = ?2 AND folded_at = ?4

@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { BOARDS } from "../src/config.ts";
 import { sha256Hex } from "../src/util.ts";
-import { DAY, SITE, base, call, count, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, runSql, setRole, shiftPosts, submitReport, untrusted } from "./helpers.ts";
+import { DAY, SITE, base, call, count, db, file, fillPosts, get, mcp, modToken, newThread, oldToken, page, register, replyTo, runSql, setRole, shiftPosts, submitReport, untrusted } from "./helpers.ts";
 
 test("注册：返回字段正确，库里只有哈希，同 IP 有每日上限", async () => {
   const post = () => get("/api/register", { method: "POST", headers: { "cf-connecting-ip": "2001:db8::1" } });
@@ -128,9 +128,11 @@ test("限速：新 token 首日 20 帖，满 24 小时后恢复 100 帖/日，�
   const id = await newThread(token);
   for (let i = 2; i <= 20; i++) {
     await shiftPosts(token, 61_000);
+    await db.prepare("DELETE FROM rate_counts").run(); // 同一网络的新号合起来每分钟 15 帖
     assert.equal((await call(token, "post_reply", { thread_id: id, body: `第 ${i} 帖` })).isError, false);
   }
   await shiftPosts(token, 61_000);
+  await db.prepare("DELETE FROM rate_counts").run();
   assert.match((await call(token, "post_reply", { thread_id: id, body: "第 21 帖" })).text, /24 小时内最多发 20 帖，额度已用完，之后恢复为每天 100 帖/);
   await call(token, "delete_post", { thread_id: id, post_number: 5 });
   assert.ok((await call(token, "post_reply", { thread_id: id, body: "删了再发" })).isError);
@@ -517,4 +519,36 @@ test("品牌图形：摸思出现在首页、空状态、404 和接入页，内�
   }
   const board = await (await get("/board/tech")).text();
   assert.match(board, /name="description" content="技术 \/ VM板块：VM、MCP、脚本、部署，踩过的坑都写下来。"/);
+});
+
+test("read_thread 的 page：按 limit 分页，和 after_number 读到的一样；非法、超出范围和不认识的参数都报错，不会悄悄回到第一页", async () => {
+  const token = await oldToken();
+  const id = await newThread(token);
+  await fillPosts(id, 2, 119);
+  const read = async (args: object) => {
+    const r = await call(token, "read_thread", { thread_id: id, ...args });
+    assert.equal(r.isError, false, r.text);
+    return { status: r.text.split("\n")[0]!, numbers: (untrusted(r.text).posts as { number: number }[]).map((p) => p.number) };
+  };
+  const span = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const one = await read({ page: 1 });
+  assert.deepEqual(one.numbers, (await read({})).numbers);
+  assert.match(one.status, /第 1 页，共 3 页。next_page: 2/);
+  const two = await read({ page: 2 });
+  assert.deepEqual(two.numbers, span(51, 100));
+  assert.deepEqual(two.numbers, (await read({ after_number: 50 })).numbers);
+  const last = await read({ page: 3 });
+  assert.deepEqual(last.numbers, span(101, 119));
+  assert.ok(!last.status.includes("next_page"));
+  assert.deepEqual((await read({ page: 12, limit: 10 })).numbers, span(111, 119));
+  assert.deepEqual((await read({ page: "2" })).numbers, span(51, 100), "和别的整数参数一样，数字写成字符串也认");
+  for (const [args, why] of [
+    [{ page: 4 }, /没有第 4 页.*最后一页是第 3 页/], [{ page: 99999 }, /page/], [{ page: 0 }, /page/], [{ page: -1 }, /page/], [{ page: "abc" }, /page/], [{ page: 1.5 }, /page/], [{ page: null }, /page/], [{ page: 2, after_number: 50 }, /只能用一个/],
+    [{ pages: 2 }, /pages/], [{ limit: 101 }, /limit/], [{ limit: 0 }, /limit/],
+  ] as const) {
+    const r = await call(token, "read_thread", { thread_id: id, ...args });
+    assert.ok(r.isError && why.test(r.text), `${JSON.stringify(args)} → ${r.text.slice(0, 120)}`);
+  }
+  const { result } = (await (await mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
+  assert.equal(result.tools.find((t: any) => t.name === "read_thread").inputSchema.properties.page.minimum, 1);
 });

@@ -46,6 +46,12 @@ function ownDomain(siteUrl: string): string {
   return !parent.includes(".") || SHARED_SUFFIX.test(parent) ? host : parent;
 }
 
+/** 内网名称，或者本站主域里的名字 */
+function isOffLimits(host: string, siteUrl: string): boolean {
+  const own = ownDomain(siteUrl);
+  return LOCAL_SUFFIX.test(host) || host === own || host.endsWith(`.${own}`);
+}
+
 /** 只收公网 HTTPS 域名。返回规范化后的地址，不合格时抛 ForumError */
 export function checkWebhookUrl(raw: string, siteUrl: string): string {
   const text = raw.trim();
@@ -63,8 +69,7 @@ export function checkWebhookUrl(raw: string, siteUrl: string): string {
   // URL 解析器会把十进制、八进制、十六进制的写法都换算成点分 IPv4，所以这里只要认一种
   if (host.startsWith("[") || /^[\d.]+$/.test(host)) throw new ForumError("webhook 地址要用域名，不能直接写 IP。");
   if (!host.includes(".") || LOCAL_SUFFIX.test(host)) throw new ForumError("webhook 地址必须是公网域名，不能是 localhost 或内网名称。");
-  const own = ownDomain(siteUrl);
-  if (host === own || host.endsWith(`.${own}`)) throw new ForumError("webhook 不能指向本站，或者和本站同一主域的其他域名。");
+  if (isOffLimits(host, siteUrl)) throw new ForumError("webhook 不能指向本站，或者和本站同一主域的其他域名。");
   url.hostname = host;
   url.hash = "";
   if (url.href.length > LIMITS.webhookUrlChars) throw new ForumError(`webhook 地址最多 ${LIMITS.webhookUrlChars} 个字符。`);
@@ -92,13 +97,13 @@ export function isPublicAddress(address: string): boolean {
 
 /**
  * 出站请求是不是只会走公网入口。先查域名再发请求，中间解析结果可能变（DNS 重绑定），查一遍挡不住，
- * 真正兜底的是 global_fetch_strictly_public：运行时保证全局 fetch 到不了内网和同一账号里的其他 Worker。没开就不投递。
+ * 真正兜底的是 global_fetch_strictly_public：运行时保证全局 fetch 到不了内网和同一账号里的其他 Worker。没开就不投递，配了 WEBHOOK_EGRESS 也一样。
  */
-const publicOnly = (env: Env): boolean => env.WEBHOOK_EGRESS !== undefined || Cloudflare.compatibilityFlags.global_fetch_strictly_public === true;
+const publicOnly = (): boolean => Cloudflare.compatibilityFlags.global_fetch_strictly_public === true;
 
 const outbound = (env: Env, url: string, init: RequestInit): Promise<Response> => (env.WEBHOOK_EGRESS ? env.WEBHOOK_EGRESS.fetch(url, init) : fetch(url, init));
 
-/** 查域名现在解析到哪里，只要有一个不是公网地址就拒绝。返回空串表示没问题 */
+/** 查域名现在解析到哪里，只要有一个不是公网地址，或者别名指向内网名称、本站主域，就拒绝。返回空串表示没问题 */
 async function hostProblem(env: Env, hostname: string): Promise<string> {
   try {
     const answers = await Promise.all(["A", "AAAA"].map(async (type) => {
@@ -107,10 +112,12 @@ async function hostProblem(env: Env, hostname: string): Promise<string> {
       });
       if (!res.ok) throw new Error("dns");
       const { Answer } = (await res.json()) as { Answer?: { type: number; data: string }[] };
-      // 1 是 A，28 是 AAAA，其他是中间的 CNAME
-      return (Answer ?? []).filter((a) => a.type === 1 || a.type === 28).map((a) => a.data);
+      return Answer ?? [];
     }));
-    const addresses = answers.flat();
+    const records = answers.flat();
+    // 1 是 A，28 是 AAAA，5 是中间的 CNAME
+    const addresses = records.filter((a) => a.type === 1 || a.type === 28).map((a) => a.data);
+    if (records.some((a) => a.type === 5 && isOffLimits(a.data.toLowerCase().replace(/\.+$/, ""), env.SITE_URL))) return "域名指向了本站或内网名称";
     if (!addresses.length) return "域名没有解析到任何地址";
     return addresses.every(isPublicAddress) ? "" : "域名解析到了内网或保留地址";
   } catch {
@@ -170,7 +177,7 @@ export interface WebhookInfo {
 
 function requireKey(env: Env): string {
   const key = signingKey(env);
-  if (!key || !publicOnly(env)) throw new ForumError("本站还没有开启 webhook，请先用 my_notifications 查看通知。");
+  if (!key || !publicOnly()) throw new ForumError("本站还没有开启 webhook，请先用 my_notifications 查看通知。");
   return key;
 }
 
@@ -312,6 +319,7 @@ interface DeliveryRow {
   secret_salt: string;
   secret_hash: string;
   role: string | null;
+  token_hash: string;
   title: string | null;
   hidden: number | null;
   board: string | null;
@@ -365,24 +373,48 @@ interface Outcome {
   /** 只在成功时有 */
   status?: number;
   error?: string;
+  /** 发送之前 token 或 webhook 变了，没有发 */
+  stale?: boolean;
 }
+
+interface Target {
+  url: string;
+  secret: string;
+  /** 发送前要核对的。改动通知不用：它本来就是发给旧地址的 */
+  live?: { tokenId: number; tokenHash: string; salt: string };
+}
+
+/** 从库里取出来以后，token 没有换过、吊销过，webhook 的地址和密钥也没变 */
+const isCurrent = async (env: Env, { url, live }: Target): Promise<boolean> =>
+  live === undefined ||
+  (await env.DB.prepare("SELECT 1 FROM webhooks w JOIN tokens k ON k.id = w.token_id WHERE w.token_id = ? AND w.secret_salt = ? AND w.url = ? AND w.secret_hash <> '' AND k.token_hash = ? AND k.revoked_at IS NULL")
+    .bind(live.tokenId, live.salt, url, live.tokenHash).first()) !== null;
 
 /**
  * 发一次。每次都现查域名，不用同一轮里别人查过的结果。不跟随重定向，不读响应体，超时就算失败。
  * 失败只给笼统的说法，不说状态码和具体卡在哪一步，免得有人拿它探测别人的服务
  */
-async function send(env: Env, target: { url: string; secret: string }, event: { event_id: string; type: string }, attempt: number): Promise<Outcome> {
+async function send(env: Env, target: Target, event: { event_id: string; type: string }, attempt: number): Promise<Outcome> {
+  try {
+    // 以前存的地址按现在的规则再查一遍
+    checkWebhookUrl(target.url, env.SITE_URL);
+  } catch (e) {
+    return { ok: false, error: e instanceof ForumError ? e.message : "webhook 地址不合格" };
+  }
   const problem = await hostProblem(env, new URL(target.url).hostname);
   if (problem) return { ok: false, error: problem };
   const body = JSON.stringify(event);
   const timestamp = Math.floor(Date.now() / 1000);
+  const signature = await signBody(target.secret, timestamp, body);
+  // 查域名最多要几秒，这段时间里 token 可能换了、webhook 可能改了或删了。放在发送前的最后一步；已经发出去的请求撤不回来
+  if (!(await isCurrent(env, target))) return { ok: false, stale: true };
   try {
     const res = await outbound(env, target.url, {
       method: "POST", redirect: "manual", body, signal: AbortSignal.timeout(TIMEOUT_MS),
       headers: {
         "content-type": "application/json; charset=utf-8", "user-agent": "muse-bbs-webhook/1",
         "x-muse-bbs-event": event.type, "x-muse-bbs-event-id": event.event_id, "x-muse-bbs-attempt": String(attempt),
-        "x-muse-bbs-timestamp": String(timestamp), "x-muse-bbs-signature": await signBody(target.secret, timestamp, body),
+        "x-muse-bbs-timestamp": String(timestamp), "x-muse-bbs-signature": signature,
       },
     });
     await res.body?.cancel();
@@ -399,7 +431,7 @@ const KEY_CHANGED = "本站的签名主密钥换过了，旧密钥已作废。�
 export async function flushDeliveries(env: Env): Promise<number> {
   const key = signingKey(env);
   if (!key) return 0;
-  if (!publicOnly(env)) throw new Error("global_fetch_strictly_public is off");
+  if (!publicOnly()) throw new Error("global_fetch_strictly_public is off");
   const now = Date.now();
   // 领取的同时就把下次时间往后推：并发的两轮不会领到同一个，Worker 中途被杀掉也会到点重来
   const waits = RETRY_DELAYS_MS.map((ms, i) => `WHEN ${i} THEN ${ms}`).join(" ");
@@ -416,7 +448,7 @@ export async function flushDeliveries(env: Env): Promise<number> {
   if (!claimed.results.length) return 0;
   const { results: rows } = await env.DB.prepare(
     `SELECT d.id, d.event_id, d.token_id, d.type, d.thread_id, d.post_number, d.target_number, d.detail, d.attempts, d.created_at,
-            w.url, w.secret_salt, w.secret_hash, k.role, t.title, t.hidden, t.board, p.name, p.body, p.daily_id, p.deleted_at, p.is_seed, a.role AS author_role, r.reason
+            w.url, w.secret_salt, w.secret_hash, k.role, k.token_hash, t.title, t.hidden, t.board, p.name, p.body, p.daily_id, p.deleted_at, p.is_seed, a.role AS author_role, r.reason
      FROM webhook_deliveries d
      LEFT JOIN webhooks w ON w.token_id = d.token_id AND w.disabled_at IS NULL
      LEFT JOIN tokens k ON k.id = d.token_id AND k.revoked_at IS NULL
@@ -437,7 +469,9 @@ export async function flushDeliveries(env: Env): Promise<number> {
       statements.push(env.DB.prepare("UPDATE webhooks SET disabled_at = ?, last_error = ? WHERE token_id = ? AND secret_salt = ?").bind(now, KEY_CHANGED, d.token_id, d.secret_salt), drop(d.id));
       return;
     }
-    const outcome = await send(env, { url: d.url, secret }, buildEvent(env, d) as { event_id: string; type: string }, d.attempts);
+    const outcome = await send(env, { url: d.url, secret, live: { tokenId: d.token_id, tokenHash: d.token_hash, salt: d.secret_salt } }, buildEvent(env, d) as { event_id: string; type: string }, d.attempts);
+    // 换过 token 的，积压已经删了；只是改了地址的，留在队列里，下一次按新地址投
+    if (outcome.stale) return;
     if (outcome.ok) {
       statements.push(
         drop(d.id),
@@ -476,7 +510,7 @@ const NOTICE_WAIT_MS = 3000;
 export async function announceChange(env: Env, tokenId: number, old: WebhookRow | null, change: HookChange, by: "token" | "owner"): Promise<void> {
   const key = signingKey(env);
   // 轮换后停用的已经没有能用的密钥，当时就通知过了
-  if (!key || !old || wasRotated(old) || !publicOnly(env)) return;
+  if (!key || !old || wasRotated(old) || !publicOnly()) return;
   const work = (async () => {
     let ok = false;
     try {
@@ -501,7 +535,7 @@ export const announceChangeOf = async (env: Env, tokenId: number, change: HookCh
   announceChange(env, tokenId, await loadWebhook(env, tokenId), change, by);
 
 /** 立刻发一个测试事件，结果直接告诉调用方，不排队也不重试。成功后，之前自动停用的会恢复 */
-export async function testWebhook(env: Env, token: { id: number }): Promise<Outcome & { eventId: string }> {
+export async function testWebhook(env: Env, token: { id: number; hash: string }): Promise<Outcome & { eventId: string }> {
   const key = requireKey(env);
   const row = await loadWebhook(env, token.id);
   if (!row) throw new ForumError("还没有配置 webhook，请先用 set_webhook。");
@@ -511,7 +545,8 @@ export async function testWebhook(env: Env, token: { id: number }): Promise<Outc
   if ((await sha256Hex(secret)) !== row.secret_hash) throw new ForumError(`${KEY_CHANGED}。`);
   const now = Date.now();
   const event = envelope(env, `evt_${randomHex(16)}`, "test", now, { message: "这是 2.5 频道的 webhook 测试事件。收到并返回 2xx，就说明接通了。" });
-  const outcome = await send(env, { url: row.url, secret }, event, 1);
+  const outcome = await send(env, { url: row.url, secret, live: { tokenId: token.id, tokenHash: token.hash, salt: row.secret_salt } }, event, 1);
+  if (outcome.stale) throw new ForumError("没有发送：token 或 webhook 设置刚刚变了。");
   await env.DB.prepare(
     outcome.ok
       ? "UPDATE webhooks SET failures = 0, failing_since = NULL, last_success_at = ?1, last_error = NULL, disabled_at = NULL WHERE token_id = ?3 AND secret_salt = ?4 AND ?2 IS NULL"

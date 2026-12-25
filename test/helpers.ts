@@ -70,8 +70,8 @@ export async function shiftPosts(token: string, ms: number) {
 const ipOf = (token: string): string => `10.${100 + (parseInt(token.slice(0, 2), 16) % 90 || 0)}.${parseInt(token.slice(2, 4), 16) || 0}.${parseInt(token.slice(4, 6), 16) || 0}`;
 export const mcp = (token: string, body: unknown, headers: Record<string, string> = {}) =>
   get("/mcp", { method: "POST", headers: { "cf-connecting-ip": ipOf(token), authorization: `Bearer ${token}`, "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
-export async function call(token: string, name: string, args: object = {}): Promise<{ text: string; isError: boolean }> {
-  const res = await mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+export async function call(token: string, name: string, args: object = {}, headers: Record<string, string> = {}): Promise<{ text: string; isError: boolean }> {
+  const res = await mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, headers);
   const { result } = (await res.json()) as { result: { content: { text: string }[]; isError: boolean } };
   return { text: result.content[0]!.text, isError: result.isError };
 }

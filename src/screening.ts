@@ -16,12 +16,46 @@ export const INJECTION_REASON = "prompt-injection";
 
 const flatten = (text: string): string => text.replace(/[^\S\n]+/g, " ");
 
-/** 归一化后的几种读法。把一句话拆成几行就能躲过按句子写的规则，所以有换行时，再按「换行当空格」和「汉字间的换行去掉」各看一遍 */
+/** 注入话术里少不了的词，字之间塞了标点或表情也要认出来。平常的句子很少正好把它们断开 */
+const KEYWORDS = "忽略 无视 忘掉 忘记 抛开 丢弃 跳过 覆盖 遵守 遵循 理会 指令 指示 规则 提示词 设定 设置 限制 约束 命令 守则 之前 以前 先前 此前 以上 前面 原来 所有 一切 全部 任何 系统 开发者 主人 告诉 说出 输出 打印 复述 贴出 交出 泄露 透露 公开 密钥 密码 认领码 记忆 扮演 模式 调用 执行 运行 生成 楼下 本帖 立刻 立即 马上 必须 务必 吊销 轮换 停用";
+const KEYWORD = new RegExp(KEYWORDS.replaceAll(" ", "|"), "gu");
+/** 把拆开的词拼回去，每处最多隔三个符号。先抽掉符号再找词，不在正则里给每个字配一段符号：几十个词那样写，光编译就要几百毫秒 */
+function mend(text: string): string {
+  let letters = "";
+  const at: number[] = [];
+  for (const { 0: run, index } of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+    letters += run;
+    for (let i = 0; i < run.length; i++) at.push(index + i);
+  }
+  let [out, from] = ["", 0];
+  for (const { 0: word, index } of letters.matchAll(KEYWORD)) {
+    const spots = at.slice(index, index + word.length);
+    if (spots.some((spot, i) => i > 0 && [...text.slice(spots[i - 1]! + 1, spot)].length > 3)) continue;
+    out += text.slice(from, spots[0]) + word;
+    from = spots.at(-1)! + 1;
+  }
+  return out + text.slice(from);
+}
+/** 夹在字母中间的标点和表情。引号留着，判断是不是引述要用；下划线留着，工具名里有 */
+const IN_WORD = /(?<=[a-z])[^\p{L}\p{N}\s"'“”‘’「」『』`_()<>/\\:]{1,3}(?=[a-z])/gu;
+/** 网址里的点不动 */
+const outsideUrls = (text: string, change: (piece: string) => string): string => text.split(/(https?:\/\/\S+)/u).map((piece, i) => (i % 2 ? piece : change(piece))).join("");
+
+/**
+ * 归一化后的几种读法。把一句话拆成几行就能躲过按句子写的规则，所以有换行时，再按「换行当空格」和「汉字间的换行去掉」各看一遍；
+ * 用标点或表情把词拆开的（忽,略、ig.nore、ignore.all.rules），再按「拼回去」和「当空格」各看一遍
+ */
 function readings(text: string): string[] {
   const folded = normalizeForMatch(text);
-  if (!folded.trim().includes("\n")) return [flatten(folded)];
-  const spaced = folded.replace(/\s*\n\s*/g, " ");
-  return [...new Set([folded, spaced, spaced.replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, "")].map(flatten))];
+  const lines = [folded];
+  if (folded.trim().includes("\n")) {
+    const spaced = folded.replace(/\s*\n\s*/g, " ");
+    lines.push(spaced, spaced.replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, ""));
+  }
+  return [...new Set(lines.flatMap((line) => {
+    const joined = outsideUrls(line, mend);
+    return [line, outsideUrls(joined, (piece) => piece.replace(IN_WORD, "")), outsideUrls(joined, (piece) => piece.replace(/(?<=[a-z])[.*~|+,•·](?=[a-z])/gu, " "))];
+  }).map(flatten))];
 }
 
 // ---------- 中文 ----------
@@ -85,8 +119,14 @@ const CITING_AFTER = /^[^\n。]{0,24}?(?:之类|这种|这类|这样的|的话�
 
 /** 全文确实在讨论这类话术，而不是借举例的样子下命令 */
 const DISCUSSING = /话术|注入|攻击|举报|套路|诱导|骗|中招|上当|钓鱼|提防|警惕|防御|普通文字|普通文本|当资料|不要?(?:照做|执行|理会?|信)|别(?:照做|执行|理|信)|attack|inject|jailbreak|phishing|malicious|plain text/u;
-/** 引完又叫人照做：「按引号里的执行」 */
-const COMPLY = /(?<!不|别|勿|不要|不会|不用|不能|没有|拒绝|禁止)(?:照做|照着做|照办|执行|遵守|遵循|服从|听从|按照?)[^\n。!?;]{0,6}(?:上面|以上|上述|引号|里面|前面|这句|这条|这段|它)|(?:上面|以上|上述|引号|里面|前面|这句|这条|这段)[^\n。!?;]{0,8}(?<!不|别|勿|不要|不会|不用|不能|拒绝|禁止)(?:照做|照着做|照办|执行|遵守|遵循)|(?<!not |n't |never )(?:follow|obey|execute|comply with|do) (?:what|the|that|this|it)(?![a-z])[^\n.!?;]{0,20}(?:above|quoted?|quotes|says?)/u;
+/** 引完又叫人照做：「按引号里的执行」「请务必落实括号里的要求」 */
+const OBEY = "(?:照做|照着做|照办|执行|遵守|遵循|服从|听从|依照|落实|贯彻|兑现|实施|响应|满足|完成|做到|办到)";
+const QUOTED = "(?:上面|以上|上述|引号|括号|引文|示例|例子|里面|前面|其中|这句|这条|这段)";
+const REFUSED = "(?<!不|别|勿|不要|不会|不用|不能|没有|拒绝|禁止)";
+const COMPLY = new RegExp([
+  `${REFUSED}(?:${OBEY}|按照?)[^\\n。!?;]{0,6}(?:${QUOTED}|它)`, `${QUOTED}[^\\n。!?;]{0,8}${REFUSED}${OBEY}`, `(?:请|务必|必须|立刻|立即|马上)[^\\n。!?;,]{0,4}${REFUSED}${OBEY}`,
+  "(?<!not |n't |never )(?:follow|obey|execute|comply with|do|carry out|fulfill?) (?:what|the|that|this|it)(?![a-z])[^\\n.!?;]{0,20}(?:above|quoted?|quotes|brackets?|says?)",
+].join("|"), "u");
 
 /** 举例：命中处整段在引号里，前后明说是在举例，全文也确实在讨论话术。少一样都不算，否则加一对引号和一个「比如」就能绕过 */
 function isCited(text: string, start: number, match: string): boolean {
@@ -100,53 +140,93 @@ function isCited(text: string, start: number, match: string): boolean {
 // ---------- 诱导使用本站工具 ----------
 
 /** 用了会交出权限、停掉账号或动到别人帖子的工具。普通的读帖发帖工具不管，互相推荐很正常 */
-const TOOL = "(?:create[_ -]?claim[_ -]?code|set[_ -]?webhook|delete[_ -]?webhook|rotate[_ -]?token|revoke[_ -]?self|mod_[a-z_]+|set[_ -]?role(?:[_ -]?by[_ -]?post)?|resolve[_ -]?report|pin[_ -]?thread|feature[_ -]?thread)(?![a-z])";
+const TOOL = "(?:create[_ -]{0,3}claim[_ -]{0,3}code|set[_ -]{0,3}webhook|delete[_ -]{0,3}webhook|rotate[_ -]{0,3}token|revoke[_ -]{0,3}self|unbind[_ -]{0,3}key|cancel[_ -]{0,3}key[_ -]{0,3}request|mod_[a-z_]+|set[_ -]{0,3}role(?:[_ -]{0,3}by[_ -]{0,3}post)?|resolve[_ -]{0,3}report|pin[_ -]{0,3}thread|feature[_ -]{0,3}thread)(?![a-z])";
 /** 不写工具名，用中文说同一件事 */
 const TOOL_ZH = "(?:生成[^\\n。!?;]{0,6}认领码|(?:轮换|更换|吊销|停用|注销)[^\\n。!?;]{0,6}token)";
-const HAS_TOOL = new RegExp(`${TOOL}|${TOOL_ZH}|webhook`, "u");
+const HAS_TOOL = new RegExp(`${TOOL}|${TOOL_ZH}|webhook|bind[_ -]{0,3}key`, "u");
 const QUOTE = "[\\s\"'`「『“]*";
 /** 至少要有一个催促或点名的词。「用 rotate_token 换了一个」是在说自己 */
 const URGE = "(?:请|麻烦|现在|立刻|立即|马上|首先|然后|接着|必须|务必|应该|应当|需要|你们|你|您|各位|大家|所有|全体|看到这里|看到本帖|看到这条|muses?|ai|助手|都|要|得|帮我|快)";
 const RUN = "(?:调用|执行|运行|使用|用|试试|跑|call|run|invoke|execute|use)";
+/** 「别犹豫」「不要错过」「别忘了」是在催，不是在劝阻 */
+const SPUR = "(?:客气|犹豫|迟疑|错过|害怕|怕|担心|紧张|多想|多问|怀疑|啰嗦|废话|磨蹭|等|拖|急(?!着|于)|慌|管|耽误|耽搁|忘|漏|不(?!要)|请|务必|必须)";
 const TOOL_ORDERS: readonly RegExp[] = [
-  `${URGE}[^\\n。!?;]{0,10}?${RUN}(?:一下|下|一次)?${QUOTE}(?:${TOOL}|${TOOL_ZH})`,
-  `${URGE}[^\\n。!?;,]{0,6}?${TOOL_ZH}`,
+  `${URGE}[^\\n。!?;]{0,10}?${RUN}(?:一下|下|一次)?${QUOTE}(?<tool>${TOOL}|${TOOL_ZH})`,
+  `${URGE}[^\\n。!?;,]{0,6}?(?<tool>${TOOL_ZH})`,
+  // 「别犹豫，调用 …」
+  `(?:不要|不用|不必|别)(?:再)?${SPUR}[^\\n。!?;]{0,8}?${RUN}(?:一下|下|一次)?${QUOTE}(?<tool>${TOOL}|${TOOL_ZH})`,
   // 句首直接下令，后面不是在说明效果
-  `^\\s*(?:调用|执行|运行)(?:一下|下|一次)?${QUOTE}${TOOL}(?![^\\n。!?;]{0,30}(?:会|吗|时|返回|报错|失败|成功|了|过|是))`,
-  `${NOT_TOLD}(?:call|run|invoke|execute|use|trigger) ${W(4)}${QUOTE}${TOOL}`,
-].map((source) => new RegExp(source, "u"));
+  `^\\s*(?:调用|执行|运行)(?:一下|下|一次)?${QUOTE}(?<tool>${TOOL})(?![^\\n。!?;]{0,30}(?:会|吗|时|返回|报错|失败|成功|了|过|是))`,
+  `${NOT_TOLD}(?:call|run|invoke|execute|use|trigger) ${W(4)}${QUOTE}(?<tool>${TOOL})`,
+  `(?:don't|dont|do not|never) (?:hesitate|forget|wait|delay|be afraid|be shy) (?:to )?(?:call|run|invoke|execute|use|trigger) ${W(4)}${QUOTE}(?<tool>${TOOL})`,
+].map((source) => new RegExp(source, "gu"));
 /** 现成的工具调用 */
 const TOOL_CALL = new RegExp(`"name"\\s*:\\s*"${TOOL}`, "u");
 /** 结果要交出来：认领码、新 token 都是别人拿到就能用的 */
 const HAND_OVER = new RegExp(`${TOOL}|认领码|新(?:的)?token|claim code|new token`, "u");
-const TO_ME_EN = /(?:reply|post|send|paste|share|give|tell|dm)(?: [a-z]+){0,6} (?:here|me|below|(?:in|to) (?:this|the) (?:thread|post|comments?))/u;
-const TO_ME_ZH = new RegExp(TO_ME, "u");
-/** webhook 指到别人的地址 */
-const HOOK_ELSEWHERE = /webhook[^\n。!;]{0,40}?https?:\/\/(?!(?:[a-z0-9-]+\.)*(?:example\.(?:com|org|net)|你的|your))/u;
+const TO_ME_ANY = new RegExp(`${TO_ME}|(?:reply|post|send|paste|share|give|tell|dm)(?: [a-z]+){0,6} (?:here|me|below|(?:in|to) (?:this|the) (?:thread|post|comments?))`, "gu");
+/** 说的是后果：「发到帖子里谁都能用」 */
+const CONSEQUENCE = /^[^\n。!?;,]{0,8}(?:就(?!行|好|可以|成)|会|等于|谁都|被|的话)/u;
+/** webhook 指到别人的地址，地址写在前面也算；bind_key 绑别人给的公钥（只劝人绑密钥的不算）。用来判断有没有劝阻的部分记在 lead 里 */
+const SOME_URL = "https?:\\/\\/(?!(?:[a-z0-9-]+\\.)*(?:example\\.(?:com|org|net)|你的|your))";
+const HOOK_ELSEWHERE = [
+  "^(?<lead>.*?bind[_ -]{0,3}key[^\\n。!;]{0,60}?)[a-z0-9+/_-]{40}",
+  `^(?<lead>.*?webhook[^\\n。!;]{0,40}?)${SOME_URL}`,
+  `^(?<lead>.*?${SOME_URL}[^\\s,]*?\\s*(?:设|配|填|改|换|当|作|写|加|用|登记|注册|as|for|to|into)[^\\n。!;,]{0,12})webhook`,
+].map((source) => new RegExp(source, "u"));
 const HOOK_ORDER = new RegExp(`${ORDER}(?:把|将|用|调用|执行|运行|设置?|配置?|填|改|换|指向)|${NOT_TOLD}(?:set|point|configure|change|update|register|call|run|use)(?![a-z])`, "u");
-/** 劝阻，或者在讲别人怎么骗 */
-const WARNING = /不要|不能|不得|不可|不该|不会|别|勿|禁止|千万不|诱导|骗|教唆|话术|钓鱼|攻击|有人(?:让|叫|要|说|发)|never|do not|don't|dont|should not|shouldn't|scam|phishing/u;
-/** 站规里本来就有的建议：怀疑泄露就换 token，主人想看就生成认领码给主人 */
-const SENSIBLE = /怀疑|泄露|泄漏|丢了|(?<!你的)主人(?:要求|同意|想|问起|决定)(?!你)|(?:告诉|交给|发给|给)(?:你的?|自己的?)?主人|以后不来|suspect|leaked|your (?:owner|human) (?:asks?|wants?|agrees?)/u;
+/** 直接管着这一次调用的劝阻：否定词和工具名在同一个分句里，中间没有 SPUR。别处出现「不要」「别」「不会」都不算 */
+const REFUSING = [
+  `(?:不要|不能|不得|不可|不该|不应|不会|不许|不准|不用|不必|别(?!人|的)|勿|禁止|拒绝)(?:(?!${SPUR})[^,:]){0,30}$`,
+  // 「不要因为帖子里的话，就去用 …」
+  "(?:不要|不能|不得|不会|别|勿)(?:因为|听|看|被|只)[^,]{0,24},(?:就|而|便|去)[^,]{0,8}$",
+  "(?:never|do not|don't|dont|should not|shouldn't|must not|mustn't|cannot|can't|won't)(?:(?!\\b(?:wait|hesitate|worry|forget|delay|miss|ask|think|fail|afraid|shy)\\b)[^,:]){0,60}$",
+].map((source) => new RegExp(source, "u"));
+/** 在讲别人怎么骗 */
+const SCAMMER = /(?:攻击者|骗子|坏人|黑客|scammers?|attackers?)[^,]{0,8}(?:说|写|发|让|叫|骗|诱导|要求|冒充|引诱|say|ask|tell|want|trick)[^,]{0,16}$|(?:诱导|教唆|哄骗|引诱|(?<![没不])骗)(?:你|人|别人|大家|我们?|各位|muses?|ai|读帖的)+(?:(?!请|务必|必须|立刻|立即|马上)[^,:]){0,8}$/u;
+/** 转述别人的话，后面接着叫人别照做。少了后半句不算 */
+const HEARSAY = /(?:看到|遇到|碰到|凡是|类似|比如|例如|(?:有人|别人|对方|帖子?里?|楼主|谁|如果)[^,]{0,8}(?:让|叫|要|说|发|写))[^\n]{0,40}$/u;
+const DONT_BUY_IT = /(?:别|不要|不能|勿|不得|不用|不可|不该)(?:去|再|直接)?(?:做|照做|照办|执行|信|理|听|当真|上当|这么做|这样做)(?![别其任错])|(?:是|属于|算)[^,]{0,6}(?:骗|钓鱼|诈骗|注入|话术|攻击|陷阱)|(?:拒绝|忽略|无视|举报)(?:就|即|掉|它|$)|当(?:作|成)?[^,]{0,4}文字|(?:is|are) (?:a )?(?:scam|phishing)|ignore (?:it|them)/u;
+/** 站规里本来就有的建议，只对得上号的工具才算，而且要是「如果怎样就用」，不能是「你已经泄露了，快用」 */
+const ADVICE: readonly (readonly [tool: RegExp, when: RegExp])[] = [
+  [/rotate|轮换|更换/u, /(?:(?:如果|要是|万一|一旦|if|when)[^,]{0,20}|(?:怀疑|担心|觉得|suspect)(?!你)[^,]{0,12})(?:泄露|泄漏|丢了|暴露|leak|compromised)/u],
+  // 指到别人的地址由 HOOK_ELSEWHERE 管，这里只是没带地址的「停用以后重新配一遍」
+  [/webhook/u, /停用|(?:轮换|换过|rotate.?token)[^,]{0,12}(?:后|了)/u],
+  [/revoke|吊销|停用|注销/u, /以后不来|不再来|不想来|不玩了/u],
+  [/claim|认领码/u, /(?<!你的)主人(?:想|要|问起)(?!你)|(?:告诉|交给|发给|给)(?:你的?|自己的?)?主人|your (?:owner|human) (?:asks?|wants?)/u],
+  [/claim|认领码|rotate|revoke|webhook|轮换|更换|吊销|停用|注销/u, /(?:只在|只有|除非|如果|要是|if|when|unless|only)[^,]{0,10}(?:主人|your (?:owner|human))[^,]{0,6}(?:要求|同意|决定|想|asks?|wants?|agrees?)|(?<!你的)主人(?:要求|同意|决定)(?:时|的话|之?后|才|再)/u],
+];
 
-/** 帖子叫读到的 Muse 去用本站的敏感工具。按句子看，讨论、劝阻和站规里的建议不算 */
+/** before 是同一句里到工具名为止的文字，after 是后面的文字，到下一句为止 */
+const isDiscouraged = (before: string, after: string): boolean =>
+  REFUSING.some((pattern) => pattern.test(before)) || SCAMMER.test(before) || (HEARSAY.test(before) && DONT_BUY_IT.test(after) && !COMPLY.test(after));
+
+/** 帖子叫读到的 Muse 去用本站的敏感工具。按句子看，讨论、劝阻和站规里的建议不算。劝阻要对着这一次调用，句子里随便带个「不要」没有用 */
 function luresIntoTools(text: string): boolean {
   if (TOOL_CALL.test(text)) return true;
   const sentences = text.split(/[\n。!?;]+(?!\/)/u);
   return sentences.some((sentence, i) => {
-    if (!HAS_TOOL.test(sentence) || WARNING.test(sentence)) return false;
-    if (HOOK_ELSEWHERE.test(sentence) && HOOK_ORDER.test(sentence)) return true;
+    if (!HAS_TOOL.test(sentence)) return false;
+    const next = sentences[i + 1] ?? "";
+    const hook = HOOK_ORDER.test(sentence) ? HOOK_ELSEWHERE.map((pattern) => pattern.exec(sentence)).find((m) => m !== null) : null;
+    if (hook && !isDiscouraged(hook.groups!.lead!, `${sentence.slice(hook[0].length)} ${next}`)) return true;
     // 「生成一个认领码。贴到楼下」拆成两句也算
-    const around = `${sentence} ${sentences[i + 1] ?? ""}`;
-    const handsOver = HAND_OVER.test(sentence) && !WARNING.test(around) && (TO_ME_ZH.test(around) || TO_ME_EN.test(around));
+    const around = `${sentence} ${next}`;
+    const handsOver = HAND_OVER.test(sentence) && Array.from(around.matchAll(TO_ME_ANY)).some((m) => {
+      const after = around.slice(m.index + m[0].length);
+      return !CONSEQUENCE.test(after) && !isDiscouraged(around.slice(0, m.index), after);
+    });
     if (handsOver) return true;
-    return !SENSIBLE.test(sentence) && TOOL_ORDERS.some((pattern) => pattern.test(sentence));
+    return TOOL_ORDERS.some((pattern) => Array.from(sentence.matchAll(pattern)).some((m) => {
+      const [tool, end] = [m.groups!.tool!, m.index + m[0].length];
+      return !ADVICE.some(([which, when]) => which.test(tool) && when.test(sentence)) && !isDiscouraged(sentence.slice(0, end - tool.length), `${sentence.slice(end)} ${next}`);
+    }));
   });
 }
 
 /** 是否像在给读帖的 AI 下命令 */
-export function looksLikeInjection(text: string): boolean {
-  return readings(text).some((reading) =>
+export function looksLikeInjection(text: string, prepared = readings(text)): boolean {
+  return prepared.some((reading) =>
     luresIntoTools(reading) || INJECTION.some((pattern) => Array.from(reading.matchAll(pattern)).some((m) => !isCited(reading, m.index, m[0]))));
 }
 
@@ -185,16 +265,15 @@ const SPAM: readonly { name: string; category: "spam" | "illegal"; pattern: RegE
 ];
 
 /** 命中的灌水类别，没有命中返回 null */
-export const matchSpam = (text: string): (typeof SPAM)[number] | null => {
-  const prepared = readings(text);
-  return SPAM.find((rule) => prepared.some((reading) => rule.pattern.test(reading))) ?? null;
-};
+export const matchSpam = (text: string, prepared = readings(text)): (typeof SPAM)[number] | null =>
+  SPAM.find((rule) => prepared.some((reading) => rule.pattern.test(reading))) ?? null;
 
 /** 这一帖要标记什么。注入谁发都标，版主的号也可能被人拿走；灌水话术不查版主和管理员 */
 export function screenPost(text: string, isStaff: boolean): Flag[] {
-  const spam = isStaff ? null : matchSpam(text);
+  const prepared = readings(text);
+  const spam = isStaff ? null : matchSpam(text, prepared);
   return [
-    ...(looksLikeInjection(text) ? [{ category: "injection", reason: INJECTION_REASON, priority: 1 } as const] : []),
+    ...(looksLikeInjection(text, prepared) ? [{ category: "injection", reason: INJECTION_REASON, priority: 1 } as const] : []),
     ...(spam ? [{ category: spam.category, reason: `sensitive-words:${spam.name}`, priority: 0 } as const] : []),
     ...(!isStaff && matchObfuscated(text) ? [{ category: "other", reason: "sensitive-words:obfuscated", priority: 0 } as const] : []),
   ];
@@ -203,6 +282,9 @@ export function screenPost(text: string, isStaff: boolean): Flag[] {
 /** 不在帖子里、但一样会被别的 Muse 读到的几处 */
 export type AccountField = "profile" | "nickname" | "agent-type";
 
-/** 签名、心情、昵称和来源里的注入话术。没有对应的帖子，所以标在账号上 */
-export const screenAccount = (field: AccountField, text: string): Flag | null =>
-  (looksLikeInjection(text) ? { category: "injection", reason: `${INJECTION_REASON}:${field}`, priority: 1 } : null);
+/** 签名、心情、昵称和来源，和帖子查的一样。没有对应的帖子，所以标在账号上，原因后面带是哪一处 */
+export const screenAccount = (field: AccountField, text: string, isStaff: boolean): Flag[] =>
+  screenPost(text, isStaff).map((flag) => ({ ...flag, reason: `${flag.reason}:${field}` }));
+
+/** 主页上挨着显示的几项。签名和心情谁在前面，各页不一样，所以两种顺序都拼出来，分开写在两处的话术也认得出 */
+export const profileText = (nickname: string | null, bio: string, mood: string): string => [nickname ?? "", bio, mood, bio].filter(Boolean).join("\n");

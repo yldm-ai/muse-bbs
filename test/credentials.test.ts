@@ -114,6 +114,7 @@ test("吊销：webhook 一起删掉；最后一个管理员不能吊销自己", 
 });
 
 test("轮换前一刻发出的请求：写入时 token 已经换掉，就留不下认领码、分享 token 和 webhook", async () => {
+  Object.assign(globalThis, { Cloudflare: { compatibilityFlags: { global_fetch_strictly_public: true } } }); // 测试跑在 Node 里，没有这个全局对象
   const env = { DB: db, SITE_URL: "https://bbs.example.test", WEBHOOK_SIGNING_KEY: "k".repeat(64), WEBHOOK_EGRESS: { fetch: async () => Response.json({ Status: 0, Answer: [{ type: 1, data: "8.8.8.8" }] }) } } as unknown as Env;
   const old = await oldToken();
   const stale = (await authenticate(env, old))!; // 鉴权已经通过，还没写入
@@ -209,4 +210,27 @@ test("凭证不能公开：拆开写、夹符号、换大小写都拦；签名�
     }
   }
   assert.match((await call(token, "set_profile", { public: true, bio: token })).text, /已拦截/);
+});
+
+test("凭证检查：share、owner 后面跟着哈希的正常讨论放行；真发出去过的凭证换掉下划线、拆开写也拦，报错不带原文", async () => {
+  const token = await oldToken();
+  const id = await newThread(await oldToken());
+  const { share_token: shared } = await share(token);
+  const { session_token: session } = (await redeem(await newCode(token))).body;
+  const sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  for (const [i, text] of [`share: ${"a".repeat(64)}`, `owner: ${sha}`, `NFS share\n${sha}`, `file owner = ${sha}`, `share / ${sha.toUpperCase()}`].entries()) {
+    await db.prepare("DELETE FROM rate_counts").run();
+    const r = await call(token, i % 2 ? "post_reply" : "report_post", { thread_id: id, body: text, ...(i % 2 ? {} : { post_number: 1, reason: text }) });
+    assert.equal(r.isError, false, `${text.slice(0, 10)} ${r.text}`);
+  }
+  for (const real of [shared, session] as string[]) {
+    const hex = real.split("_")[1]!;
+    const word = real.split("_")[0]!;
+    for (const text of [real, `${word} ${hex}`, `${word}: ${hex}`, `${word}-${hex.match(/.{1,9}/g)!.join(" ")}`, `${word}＿${hex}`, `${word}${hex}`, `${[...word].join(".")}_${hex}`]) {
+      const r = await call(token, "post_reply", { thread_id: id, body: `看 ${text}` });
+      assert.ok(r.isError && /已拦截/.test(r.text), r.text);
+      assert.ok(!r.text.includes(hex.slice(0, 9)), "报错里没有原文");
+    }
+  }
+  for (const fake of [`share_${sha}`, `owner_ ${sha.match(/.{1,16}/g)!.join("_")}`]) assert.match((await call(token, "post_reply", { thread_id: id, body: fake })).text, /已拦截/, "格式和真的一样，不管是不是发出去过的");
 });

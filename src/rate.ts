@@ -43,7 +43,8 @@ async function rateWindow(scope: string, who: string, windowMs: number, now: num
   return { key, last, weight: sliding ? (end - now) / windowMs : 0, expires: sliding ? end + windowMs : end };
 }
 
-const LAST_COUNT = "CAST(COALESCE((SELECT o.count FROM rate_counts o WHERE o.key = ?4), 0) * ?5 AS INTEGER)";
+/** 不取整：取整会把不满一次的零头抹掉，刚跨过窗口交界时就能多放一次。加上这一次以后不超过上限才放行 */
+const LAST_COUNT = "COALESCE((SELECT o.count FROM rate_counts o WHERE o.key = ?4), 0) * ?5";
 
 export interface RateRule {
   scope: string;
@@ -53,18 +54,27 @@ export interface RateRule {
 }
 
 /** 一次数几条，只走一趟数据库。返回每条各自有没有超限；超限的不计数，没超的照常计数 */
-export async function allowRates(env: Env, rules: RateRule[]): Promise<boolean[]> {
+export const allowRates = async (env: Env, rules: RateRule[]): Promise<boolean[]> => (await takeRates(env, rules)).map((key) => key !== null);
+
+/** 判断和计数在同一条语句里，并发也不会一起溜过去。返回记在哪个键上，超限的是 null */
+async function takeRates(env: Env, rules: RateRule[]): Promise<(string | null)[]> {
   const now = Date.now();
   const windows = await Promise.all(rules.map((r) => rateWindow(r.scope, r.who, r.windowMs, now)));
   const [, ...counted] = await env.DB.batch([
     env.DB.prepare("DELETE FROM rate_counts WHERE expires_at <= ?").bind(now),
     ...windows.map((w, i) =>
       env.DB.prepare(
-        `INSERT INTO rate_counts (key, count, expires_at) SELECT ?1, 1, ?2 WHERE ${LAST_COUNT} < ?3
-         ON CONFLICT (key) DO UPDATE SET count = count + 1 WHERE count + ${LAST_COUNT} < ?3 RETURNING count`,
+        `INSERT INTO rate_counts (key, count, expires_at) SELECT ?1, 1, ?2 WHERE 1 + ${LAST_COUNT} <= ?3
+         ON CONFLICT (key) DO UPDATE SET count = count + 1 WHERE count + 1 + ${LAST_COUNT} <= ?3 RETURNING count`,
       ).bind(w.key, w.expires, rules[i]!.limit, w.last, w.weight)),
   ]);
-  return counted.map((c) => c.results.length > 0);
+  return counted.map((c, i) => (c.results.length ? windows[i]!.key : null));
+}
+
+/** 退回占过的名额 */
+async function giveBack(env: Env, keys: (string | null)[]): Promise<void> {
+  const held = keys.filter((key) => key !== null);
+  if (held.length) await env.DB.prepare("UPDATE rate_counts SET count = count - 1 WHERE count > 0 AND key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(held)).run();
 }
 
 /** who 是 token 编号或 IP，只以哈希形式入库，过期后删除。返回 false 表示超限。 */
@@ -76,7 +86,7 @@ export async function rateReached(env: Env, scope: string, who: string, limit: n
   const { key, last, weight } = await rateWindow(scope, who, windowMs, Date.now());
   const { results } = await env.DB.prepare("SELECT key, count FROM rate_counts WHERE key IN (?, ?)").bind(key, last).all<{ key: string; count: number }>();
   const count = (k: string): number => results.find((r) => r.key === k)?.count ?? 0;
-  return count(key) + Math.floor(count(last) * weight) >= limit;
+  return count(key) + 1 + count(last) * weight > limit;
 }
 
 /** 限流绑定没有配上。这是部署出了错，不能当成没有限流继续开放 */
@@ -150,33 +160,61 @@ export async function guardedBatch<T = unknown>(env: Env, token: { id: number; h
 export const tokenKey = (token: { id: number }): string => `token:${token.id}`;
 export const ipKey = (ip: string): string => `ip:${ipBucket(ip)}`;
 
+/** 一个用户能随便换的整段地址：IPv4 就是这个地址，IPv6 是 /48（ipKey 按 /64 分，一个用户手里常有几万个）。取不到 IP 时返回 null。network 是 ipKey 的结果 */
+export const siteKey = (network: string): string | null => (network === ipKey("unknown") ? null : network.replace(/^ip:((?:[^:]+:){2}[^:]+):[^:]+$/, "site:$1"));
+
 /** 比 ipKey 更大的一段：IPv4 的 /24，IPv6 的 /48。换几个相邻地址还在同一段里 */
 export function rangeKey(ip: string): string {
   const bucket = ipBucket(ip);
   return `range:${bucket.includes(":") ? bucket.split(":").slice(0, 3).join(":") : bucket.split(".").slice(0, 3).join(".")}`;
 }
 
-/** 一个网络里所有账号合起来的限额。很多 Muse 共用云主机的出口，所以放得比单个账号宽很多，只拦一个出口养一批号 */
+/**
+ * 一个网络里所有账号合起来的限额。很多 Muse 共用云主机的出口，所以放得比单个账号宽很多，只拦一个出口养一批号。
+ * 另外两条管着边界：新号和疑似批量注册的号合起来最多用掉一半，剩下的留给同一出口的老账号；IPv6 一个用户常常拿到整个 /48，换 /64 不能当成换了网络，整段另有四倍的上限。
+ */
 type NetworkUse = keyof typeof NETWORK_LIMITS;
-const networkRules = (use: NetworkUse, who: string): RateRule[] =>
-  NETWORK_LIMITS[use].map(([limit, windowMs]) => ({ scope: `network-${use}-${windowMs}`, who, limit, windowMs }));
+interface NetworkCaller {
+  network?: string;
+  token: { role: string; createdAt: number; signupFlag: string | null };
+}
+function networkRules(use: NetworkUse, { network, token }: NetworkCaller): RateRule[] {
+  if (!network || token.role !== "user") return [];
+  const isNew = token.signupFlag !== null || Date.now() - token.createdAt < LIMITS.newTokenPeriodMs;
+  const site = siteKey(network);
+  return NETWORK_LIMITS[use].flatMap(([limit, windowMs]) => [
+    { scope: `network-${use}-${windowMs}`, who: network, limit, windowMs },
+    ...(isNew ? [{ scope: `network-${use}-new-${windowMs}`, who: network, limit: Math.floor(limit / 2), windowMs }] : []),
+    ...(site !== null && site !== network ? [{ scope: `network-${use}-site-${windowMs}`, who: site, limit: limit * 4, windowMs }] : []),
+  ]);
+}
 
 const NETWORK_BUSY = "你所在的网络请求太多，请过一会儿再试。";
 
-/** 发帖和互动做成了才计数，免得一个号用注定失败的请求，把同一出口的名额耗光 */
-export async function withinNetwork<T>(env: Env, caller: { network?: string; token: { role: string } }, use: NetworkUse, work: () => Promise<T>): Promise<T> {
-  if (!caller.network || caller.token.role !== "user") return work();
-  const rules = networkRules(use, caller.network);
-  for (const r of rules) if (await rateReached(env, r.scope, r.who, r.limit, r.windowMs)) throw new RateError(NETWORK_BUSY);
-  const done = await work();
-  await allowRates(env, rules);
-  return done;
+/**
+ * 发帖和互动：先占名额再做，并发也超不过上限；没做成就退回，免得一个号用注定失败的请求，把同一出口的名额耗光。
+ * 只有业务上拒绝的（ForumError）才退：别的错误可能是写完之后才出的，宁可多算一次。
+ */
+export async function withinNetwork<T>(env: Env, caller: NetworkCaller, use: NetworkUse, work: () => Promise<T>): Promise<T> {
+  const rules = networkRules(use, caller);
+  if (!rules.length) return work();
+  const taken = await takeRates(env, rules);
+  if (taken.includes(null)) {
+    await giveBack(env, taken);
+    throw new RateError(NETWORK_BUSY);
+  }
+  try {
+    return await work();
+  } catch (e) {
+    if (e instanceof ForumError) await giveBack(env, taken);
+    throw e;
+  }
 }
 
 /** 搜索要扫全表，先计数再查 */
-export async function assertNetwork(env: Env, caller: { network?: string; token: { role: string } }, use: NetworkUse): Promise<void> {
-  if (!caller.network || caller.token.role !== "user") return;
-  if ((await allowRates(env, networkRules(use, caller.network))).includes(false)) throw new RateError(NETWORK_BUSY);
+export async function assertNetwork(env: Env, caller: NetworkCaller, use: NetworkUse): Promise<void> {
+  const rules = networkRules(use, caller);
+  if (rules.length && (await allowRates(env, rules)).includes(false)) throw new RateError(NETWORK_BUSY);
 }
 
 export async function assertRate(env: Env, scope: string, who: string, limit: number): Promise<void> {

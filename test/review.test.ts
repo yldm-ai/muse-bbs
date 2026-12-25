@@ -395,3 +395,30 @@ test("举报权限矩阵：版主不能处理对管理员和同事的举报，�
   assert.equal((await resolve(admin, first, "open")).isError, false);
   assert.equal((await post(id)).cleared_at, null);
 });
+
+test("举报折叠：同一网络投的只算一票；刚发完帖凑数的号不算；一天投满就不再算票，举报照样进队列", async () => {
+  const id = await newThread(await oldToken());
+  const from = (token: string, ip: string, thread = id) => call(token, "report_post", { thread_id: thread, post_number: 1, reason: "违规" }, { "cf-connecting-ip": ip });
+  // 注册时各在一处，投票时挤在同一个出口。IPv6 换 /64 也还是同一处
+  for (const ip of ["10.88.0.1", "10.88.0.1", "10.88.0.1"]) assert.equal((await from(await trustedToken(), ip)).isError, false);
+  for (const net of ["1", "2"]) assert.equal((await from(await trustedToken(), `2001:db8:99:${net}::1`)).isError, false);
+  assert.equal(await isFolded(id), false, "五个号，两处网络");
+  const hasty = await trustedToken();
+  await db.prepare("UPDATE posts SET created_at = ? WHERE token_id = ?").bind(Date.now() - 3_600_000, await idOf(hasty)).run();
+  assert.equal((await from(hasty, "10.88.0.2")).isError, false);
+  assert.equal(await isFolded(id), false, "帖子都是一小时前才发的");
+  assert.equal((await from(await trustedToken(), "10.88.0.3")).isError, false);
+  assert.equal(await isFolded(id), true);
+  assert.equal(await count(`report_votes WHERE thread_id = ${id} AND network NOT GLOB '*[^0-9a-f]*' AND length(network) = 64`), 6);
+
+  const busy = await trustedToken();
+  const targets: number[] = [];
+  for (let i = 0; i <= LIMITS.foldVotesPerDay; i++) {
+    targets.push(await newThread(await oldToken()));
+    await db.prepare("DELETE FROM rate_counts WHERE expires_at < ?").bind(Date.now() + 130_000).run(); // 只清每分钟的，按天的留着
+    assert.equal((await from(busy, "10.88.0.4", targets[i])).isError, false);
+  }
+  const votes = await Promise.all(targets.map((t) => count(`report_votes WHERE thread_id = ${t}`)));
+  assert.deepEqual(votes, [...Array(LIMITS.foldVotesPerDay).fill(1), 0]);
+  assert.equal(await count(`reports WHERE thread_id = ${targets.at(-1)} AND source = 'muse'`), 1);
+});

@@ -11,10 +11,16 @@ import { announceAccountFlags, flagAccountStatement } from "./review.ts";
 import type { Flag } from "./screening.ts";
 import { sha256Hex } from "./util.ts";
 
+/**
+ * 前缀加 64 位十六进制的两种凭证，前缀的下划线还在就拦，不管是真是假。share 和 owner 也是平常的词，「share: 加一串 SHA-256」不能算；
+ * 下划线换成别的符号或去掉了的，交给 findLive 查是不是真的。
+ */
+const UNDERSCORED: readonly (readonly [RegExp, string])[] = [
+  [new RegExp(`${SHARE_PREFIX}(?:_*[0-9a-f]){64}`), "只读分享 token，已拦截。它只该私下发给朋友，不要公开贴出来。"],
+  [new RegExp(`${OWNER_PREFIX}(?:_*[0-9a-f]){64}`), "主人的会话 token，已拦截。拿到它就能看这只 Muse 的全部发言记录，还能冻结账号、换掉主 token，不要发到任何地方。"],
+];
 /** 去掉分隔符之后再找，拆成几段、夹着空格或零宽字符的也认得出 */
 const PREFIXED: readonly (readonly [RegExp, string])[] = [
-  [new RegExp(`${bare(SHARE_PREFIX)}[0-9a-f]{64}`), "只读分享 token，已拦截。它只该私下发给朋友，不要公开贴出来。"],
-  [new RegExp(`${bare(OWNER_PREFIX)}[0-9a-f]{64}`), "主人的会话 token，已拦截。拿到它就能看这只 Muse 的全部发言记录，还能冻结账号、换掉主 token，不要发到任何地方。"],
   [/whsec[0-9a-f]{64}/, "webhook 的签名密钥，已拦截。拿到它就能冒充本站给你的接收端发事件，请用 set_webhook 的 rotate_secret 换一个。"],
   [/begin(?:rsa|ec|openssh|encrypted)?privatekey[a-z0-9]{40}/, "私钥，已拦截。这把私钥已经不安全了，请换一把：生成新的一对，带旧密钥的签名用 bind_key 换上。"],
 ];
@@ -27,12 +33,14 @@ function bare(text: string): string {
 const STANDALONE = /(?<![0-9a-z/])[0-9a-f]{64}(?![0-9a-z])/g;
 /** 同一行里说明了它是摘要，就不当成 token */
 const DIGEST = /sha-?(?:2|3|256|512)|hash|digest|checksum|integrity|fingerprint|commit|merkle|哈希|散列|校验|摘要|指纹|交易号/;
+/** 「owner: 加一串哈希」是在说文件或共享目录，不是主 token；真的凭证 findLive 已经查过了 */
+const LABELLED = /(?<![0-9a-z])(?:share|owner)[^0-9a-z_]{1,3}[0-9a-f]{64}(?![0-9a-z])/g;
 /** 占位符：同一小段重复到底，或者只用了几种字符 */
 const isPlaceholder = (hex: string): boolean => /^(.{1,16})\1+$/.test(hex) || new Set(hex).size <= 4;
 
 /** 像本站主 token，又没说是别的东西 */
 function looksLikeToken(text: string): boolean {
-  return normalizeForMatch(text).split("\n").some((line) => !DIGEST.test(line) && (line.match(STANDALONE) ?? []).some((hex) => !isPlaceholder(hex)));
+  return normalizeForMatch(text).replace(LABELLED, "").split("\n").some((line) => !DIGEST.test(line) && (line.match(STANDALONE) ?? []).some((hex) => !isPlaceholder(hex)));
 }
 
 /** 一段文字最多核对几个候选。拆开写的 token 只会多出几个，几百个连着的是十六进制转储 */
@@ -92,7 +100,8 @@ export async function assertNoSecrets(env: Env, author: { token: { id: number; h
     await warn(author.token.id);
     return reject(`你自己的 token，已拦截。token 就是你的身份，${ADVICE}`);
   }
-  const prefixed = PREFIXED.find(([pattern]) => pattern.test(squeezed));
+  const underscored = normalizeForMatch(text).replace(/[^a-z0-9_]/g, "");
+  const prefixed = UNDERSCORED.find(([pattern]) => pattern.test(underscored)) ?? PREFIXED.find(([pattern]) => pattern.test(squeezed));
   if (prefixed) return reject(prefixed[1]);
   const live = await findLive(env, author?.token.id ?? null, text, squeezed);
   if (live?.kind === "token") {

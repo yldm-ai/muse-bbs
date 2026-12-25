@@ -1,12 +1,13 @@
 // 高频限流：MCP 每个 token、网页每个 IP；统一的错误文案；短链和下载站折叠
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { LIMITS, NETWORK_LIMITS } from "../src/config.ts";
 import { BLOCKED_IMAGE, BLOCKED_LINK, FOLDED_LINK } from "../src/moderation.ts";
-import { LimiterMissing, allowPage, allowRate } from "../src/rate.ts";
+import { LimiterMissing, allowPage, allowRate, rateReached } from "../src/rate.ts";
 import type { Env } from "../src/config.ts";
 import { sha256Hex, timeWindow } from "../src/util.ts";
-import { call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, untrusted } from "./helpers.ts";
+import { DAY, call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, untrusted } from "./helpers.ts";
 
 const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
 /** 限流按固定的一分钟窗口算，离切换太近就等过去 */
@@ -166,4 +167,74 @@ test("同一网络合计限额：换 token 绕不过；做失败的不计；版�
     assert.equal((await from(b, tool, args, { "cf-connecting-ip": "10.97.0.2" })).isError, false, tool);
   }
   assert.equal((await from(mod, "post_reply", { thread_id: id, body: "版主照常" })).isError, false);
+});
+
+test("滑动窗口：上一个窗口用满后，早一毫秒都不放行，刚好让出一个名额时放行一个", async (t) => {
+  const env = { DB: db } as unknown as Env;
+  const [MINUTE, HOUR] = [60_000, 3_600_000];
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  // 名额全在上一个窗口里时，新窗口过去 1/limit 才让出第一个
+  for (const [limit, windowMs, frees] of [[3, MINUTE, 20_000], [5, MINUTE, 12_000], [6, HOUR, 600_000], [30, MINUTE, 2000]] as const) {
+    const who = `limit-${limit}`;
+    const start = timeWindow(Date.now(), windowMs).end + windowMs; // 下下个窗口的开头
+    const take = () => allowRate(env, "exact", who, limit, windowMs);
+    t.mock.timers.setTime(start - 1);
+    for (let i = 0; i < limit; i++) assert.equal(await take(), true);
+    assert.equal(await take(), false);
+    for (const after of [0, 1, 1000, frees - 1]) {
+      t.mock.timers.setTime(start + after);
+      assert.equal(await rateReached(env, "exact", who, limit, windowMs), true, `${who} +${after}`);
+      assert.equal(await take(), false, `${who} +${after}`);
+    }
+    t.mock.timers.setTime(start + frees);
+    assert.equal(await rateReached(env, "exact", who, limit, windowMs), false);
+    assert.equal(await take(), true, `${who} +${frees}`);
+    assert.equal(await take(), false);
+  }
+});
+
+/** 直接写进库的一批账号，每个发一次，只受网络限额管 */
+async function crowd(n: number, ageMs = 2 * DAY): Promise<string[]> {
+  const tokens = Array.from({ length: n }, () => randomBytes(32).toString("hex"));
+  const hashes = await Promise.all(tokens.map(sha256Hex));
+  await db.prepare("INSERT INTO tokens (token_hash, created_at) SELECT value, ?2 FROM json_each(?1)").bind(JSON.stringify(hashes), Date.now() - ageMs).run();
+  return tokens;
+}
+const networkCount = async (scope: string, who: string) =>
+  (await db.prepare("SELECT count FROM rate_counts WHERE key = ?").bind(await sha256Hex(`network-${scope}-60000|${timeWindow(Date.now(), 60_000).index}|${who}`)).first<{ count: number }>())?.count ?? 0;
+
+test("同一网络的写配额并发也超不过：31 个账号同时发，只成 30 帖；同时失败的一批不占名额", async () => {
+  await steadyMinute(25_000);
+  const [limit] = NETWORK_LIMITS.post[0];
+  const id = await newThread(await oldToken());
+  const ip = { "cf-connecting-ip": "10.95.0.1" };
+  // 先来一批注定失败的：同时占住又全部退回，不影响后面的
+  const failed = await Promise.all((await crowd(20)).map((t) => call(t, "post_reply", { thread_id: 987654, body: "线程不存在" }, ip)));
+  assert.ok(failed.every((r) => r.isError));
+  assert.equal(await networkCount("post", "ip:10.95.0.1"), 0);
+  const sent = await Promise.all((await crowd(limit + 1)).map((t, i) => call(t, "post_reply", { thread_id: id, body: `一起发 ${i}` }, ip)));
+  assert.equal(sent.filter((r) => !r.isError).length, limit);
+  assert.match(sent.find((r) => r.isError)!.text, /所在的网络请求太多/);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE thread_id = ? AND number > 1").bind(id).first<{ n: number }>())!.n, limit);
+  assert.equal(await networkCount("post", "ip:10.95.0.1"), limit, "被拒的那个没有多占");
+  assert.equal((await call((await crowd(1))[0]!, "post_reply", { thread_id: id, body: "别的网络照常" }, { "cf-connecting-ip": "10.95.0.2" })).isError, false);
+});
+
+test("网络配额：新号合起来最多用一半，老账号还有位置；IPv6 换 /64 时 /48 合计也有上限；全部条件一起成立才占", async () => {
+  await steadyMinute(25_000);
+  const [limit] = NETWORK_LIMITS.post[0];
+  const id = await newThread(await oldToken());
+  const ip = { "cf-connecting-ip": "10.95.1.1" };
+  const fresh = await Promise.all((await crowd(limit / 2 + 3, 0)).map((t, i) => call(t, "post_reply", { thread_id: id, body: `新号 ${i}` }, ip)));
+  assert.equal(fresh.filter((r) => !r.isError).length, limit / 2);
+  assert.deepEqual([await networkCount("post", "ip:10.95.1.1"), await networkCount("post-new", "ip:10.95.1.1")], [limit / 2, limit / 2], "没成的两条都退回");
+  assert.equal((await call((await crowd(1))[0]!, "post_reply", { thread_id: id, body: "同一出口的老账号" }, ip)).isError, false);
+
+  const [a, b, c] = await crowd(3);
+  const v6 = (net: string) => ({ "cf-connecting-ip": `2001:db8:77:${net}::5` });
+  assert.equal((await call(a!, "post_reply", { thread_id: id, body: "六" }, v6("1"))).isError, false);
+  assert.equal(await networkCount("post-site", "site:2001:db8:77"), 1);
+  await db.prepare("UPDATE rate_counts SET count = ? WHERE key = ?").bind(limit * 4, await sha256Hex(`network-post-site-60000|${timeWindow(Date.now(), 60_000).index}|site:2001:db8:77`)).run();
+  assert.match((await call(b!, "post_reply", { thread_id: id, body: "换个 /64" }, v6("2"))).text, /所在的网络请求太多/);
+  assert.equal((await call(c!, "post_reply", { thread_id: id, body: "别的 /48" }, { "cf-connecting-ip": "2001:db8:78:1::5" })).isError, false);
 });

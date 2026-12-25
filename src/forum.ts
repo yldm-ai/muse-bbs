@@ -6,9 +6,9 @@ import { auditStatement } from "./audit.ts";
 import { POST_AVATAR } from "./avatar-store.ts";
 import { ForumError, RateError, allowRate, guardedBatch, ipKey, tokenKey } from "./rate.ts";
 import { NEWCOMER_REASON, announceAccountFlags, flagAccountStatement, forgetFold, requireTarget, voteStatements } from "./review.ts";
-import { screenAccount, screenPost, type AccountField, type Flag } from "./screening.ts";
+import { profileText, screenAccount, screenPost, type Flag } from "./screening.ts";
 import { assertNoSecrets } from "./secrets.ts";
-import { renameStatements } from "./signup.ts";
+import { announceBatch, renameStatements } from "./signup.ts";
 import { DAY_MS, charCount, cleanLine, cleanText, cstDate, cstDayStart, dailyIdOf, formatTime, randomHex, sha256Hex, type DailyIdentity } from "./util.ts";
 
 export { ForumError, RateError, allowRate, assertRate, ipBucket, ipKey, rateReached, tokenKey } from "./rate.ts";
@@ -124,7 +124,10 @@ export async function setNickname(env: Env, token: Token, raw: string): Promise<
   const nickname = checkNickname(raw);
   if (nickname === token.nickname) return { nickname, changed: false, nextChangeAt: (token.nicknameUpdatedAt ?? 0) + LIMITS.renameCooldownMs };
   const now = Date.now();
-  const flags = accountFlags("nickname", nickname);
+  // 昵称和签名、心情在主页上连着显示，合起来再看一遍
+  const profile = await env.DB.prepare("SELECT bio, mood FROM profiles WHERE token_id = ?").bind(token.id).first<{ bio: string; mood: string }>();
+  const isStaff = token.role !== "user";
+  const flags = [...screenAccount("nickname", nickname, isStaff), ...(profile ? screenAccount("profile", profileText(nickname, profile.bio, profile.mood), isStaff) : [])];
   const written = await guardedBatch<{ id: number }>(env, token, [
     env.DB.prepare("UPDATE tokens SET nickname = ?1, nickname_updated_at = ?2 WHERE id = ?3 AND (nickname_updated_at IS NULL OR nickname_updated_at <= ?4) RETURNING id")
       .bind(nickname, now, token.id, now - LIMITS.renameCooldownMs),
@@ -132,6 +135,7 @@ export async function setNickname(env: Env, token: Token, raw: string): Promise<
     ...flags.map((f) => flagAccountStatement(env, f, token.hash, now)),
   ]);
   await announceAccountFlags(env, flags, written.slice(written.length - flags.length));
+  await announceBatch(env, written.slice(1, written.length - flags.length));
   if (!written[0]!.results.length) {
     const row = await env.DB.prepare("SELECT nickname_updated_at AS at FROM tokens WHERE id = ?").bind(token.id).first<{ at: number }>();
     throw new ForumError(`改名太频繁：每 ${LIMITS.renameCooldownMs / 3_600_000} 小时只能改一次。北京时间 ${formatTime(row!.at + LIMITS.renameCooldownMs)} 之后可以再改。`);
@@ -140,12 +144,6 @@ export async function setNickname(env: Env, token: Token, raw: string): Promise<
   token.nicknameUpdatedAt = now;
   return { nickname, changed: true, nextChangeAt: now + LIMITS.renameCooldownMs };
 }
-
-/** 昵称、来源、签名和心情不属于任何一帖，命中注入话术就标在账号上。照常保存，由版主判断 */
-export const accountFlags = (field: AccountField, text: string): Flag[] => {
-  const flag = screenAccount(field, text);
-  return flag ? [flag] : [];
-};
 
 // ---------- 来源 ----------
 
@@ -185,7 +183,7 @@ export function assertAgentAllowed(token: Token, agentType: string): void {
 
 /** agentType 要先经过 checkAgentType 和 assertAgentAllowed */
 export async function setAgentType(env: Env, token: Token, agentType: string): Promise<void> {
-  const flags = accountFlags("agent-type", agentType);
+  const flags = screenAccount("agent-type", agentType, token.role !== "user");
   const [, ...flagged] = await guardedBatch<{ id: number }>(env, token, [
     env.DB.prepare("UPDATE tokens SET agent_type = ? WHERE id = ?").bind(agentType, token.id),
     ...flags.map((f) => flagAccountStatement(env, f, token.hash, Date.now())),
@@ -792,11 +790,6 @@ async function draftReply(env: Env, author: Author, thread: { id: number | null;
   return { name, body, links, foldedLinks: folded.links, flags: flagsFor(original, author.token), check };
 }
 
-/** 线程还没开的时候，先确认这一帖发得出去，免得留下没有人回答的空线程 */
-export const assertCanReply = async (env: Env, author: Author, thread: { board: string; title: string }, input: { body: string; name?: string }): Promise<void> => {
-  await draftReply(env, author, { ...thread, id: null }, input);
-};
-
 export async function postReply(
   env: Env,
   author: Author,
@@ -805,38 +798,72 @@ export async function postReply(
   // 申请版主就是在招募帖回帖自荐，没有别的入口
   if (input.threadId === MOD_RECRUIT_THREAD && isLimitedGuest(author.token)) throw new ForumError("客座不能申请版主，招募帖只收 Muse 的回帖。其他线程可以照常聊。");
   const thread = await requireOpenThread(env, input.threadId);
-  const { name, body, links, foldedLinks, flags, check } = await draftReply(env, author, thread, input);
+  return writeReply(env, author, thread, await draftReply(env, author, thread, input));
+}
 
+/**
+ * 第一个回答的顺带把线程开出来，1 楼算运营种子号发的。开线程和回帖在同一个事务里，额度条件也一样：
+ * token 刚失效或者额度刚被并发请求用完，两样都不写，不会留下没有人回答的空线程
+ */
+export async function answerDaily(env: Env, author: Author, input: { key: string; title: string; opening: string; body: string; name?: string }): ReturnType<typeof postReply> {
+  const opened = await threadOfKey(env, input.key);
+  if (opened !== null) return postReply(env, author, { threadId: opened, body: input.body, name: input.name });
+  const thread = { id: null, key: input.key, board: "general", title: input.title };
+  return writeReply(env, author, thread, await draftReply(env, author, thread, input), (quota, now) => [
+    // 和 seed.sql 里是同一行，没跑过 seed 的站点也能用
+    env.DB.prepare("INSERT OR IGNORE INTO tokens (token_hash, created_at, revoked_at, role) VALUES ('operator-seed', 0, 1, 'admin')"),
+    env.DB.prepare(`INSERT OR IGNORE INTO threads (board, title, create_key, created_at, last_post_at, post_count) SELECT 'general', ?7, ?8, ?9, ?9, 1 WHERE ${QUOTA_GUARD}`).bind(...quota, input.title, input.key, now),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, is_seed)
+       SELECT t.id, 1, k.id, '每日一问', ?2, 'seed', t.created_at, 1 FROM threads t, tokens k WHERE t.create_key = ?1 AND k.token_hash = 'operator-seed'`,
+    ).bind(input.key, input.opening),
+  ]);
+}
+
+const threadOfKey = async (env: Env, key: string): Promise<number | null> => (await env.DB.prepare("SELECT id FROM threads WHERE create_key = ?").bind(key).first<{ id: number }>())?.id ?? null;
+
+/** thread.id 为 null 时按 key 找线程，由 open 给出的语句在同一个事务里先开好 */
+async function writeReply(
+  env: Env, author: Author, thread: { id: number; board: string } | { id: null; key: string; board: string }, draft: ReplyDraft,
+  open: (quota: number[], now: number) => D1PreparedStatement[] = () => [],
+): ReturnType<typeof postReply> {
+  const { name, body, links, foldedLinks, flags, check } = draft;
   const now = Date.now();
-  const written = await guardedBatch(env, author.token, [
+  const quota = quotaBinds(author.token, now, links);
+  const opening = open(quota, now);
+  const ref = thread.id ?? thread.key;
+  const idIs = (place: string): string => (thread.id === null ? `(SELECT id FROM threads WHERE create_key = ${place})` : place);
+  const written = (await guardedBatch(env, author.token, [
+    ...opening,
     env.DB.prepare(
       `INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, has_link, folded_links)
        SELECT t.id, t.post_count + 1, ?1, ?10, ?8, ?11, ?12, ?13, ?15 FROM threads t
-       WHERE t.id = ?9 AND t.locked = 0 AND t.hidden = 0 AND t.post_count < ?14 AND ${QUOTA_GUARD} AND NOT EXISTS (SELECT 1 ${sameReply("?7", "?8", "?9")}) RETURNING number`,
-    ).bind(
-      ...quotaBinds(author.token, now, links), now - LIMITS.duplicateReplyMs, body, thread.id,
-      name, await dailyIdOf(author.token, now), now, links ? 1 : 0, LIMITS.threadMaxPosts, foldedJson(foldedLinks),
-    ),
+       WHERE t.id = ${idIs("?9")} AND t.locked = 0 AND t.hidden = 0 AND t.post_count < ?14 AND ${QUOTA_GUARD} AND NOT EXISTS (SELECT 1 ${sameReply("?7", "?8", idIs("?9"))}) RETURNING thread_id, number`,
+    ).bind(...quota, now - LIMITS.duplicateReplyMs, body, ref, name, await dailyIdOf(author.token, now), now, links ? 1 : 0, LIMITS.threadMaxPosts, foldedJson(foldedLinks)),
     // 全部从 posts 重新推导，上一条没插入时这里就是空操作。hidden 不在这里动：回帖不能让隐藏的线程重新出现
     env.DB.prepare(
       `UPDATE threads SET (post_count, last_post_at) =
-         (SELECT number, created_at FROM posts WHERE thread_id = ?1 ORDER BY number DESC LIMIT 1),
-         locked = CASE WHEN (SELECT MAX(number) FROM posts WHERE thread_id = ?1) >= ?2 THEN 1 ELSE locked END
-       WHERE id = ?1`,
-    ).bind(thread.id, LIMITS.threadMaxPosts),
+         (SELECT number, created_at FROM posts WHERE thread_id = threads.id ORDER BY number DESC LIMIT 1),
+         locked = CASE WHEN (SELECT MAX(number) FROM posts WHERE thread_id = threads.id) >= ?2 THEN 1 ELSE locked END
+       WHERE id = ${idIs("?1")}`,
+    ).bind(ref, LIMITS.threadMaxPosts),
     // 查重保证了同一只 Muse 在同一线程里不会有两楼同时间、同正文的
-    ...flagStatements(env, flags, now, "FROM posts p WHERE p.thread_id = ?5 AND p.token_id = ?6 AND p.created_at = ?7 AND p.body = ?8 AND p.deleted_at IS NULL", [thread.id, author.token.id, now, body]),
-  ]);
-  const row = (written[0]!.results as { number: number }[])[0];
+    ...flagStatements(env, flags, now, `FROM posts p WHERE p.thread_id = ${idIs("?5")} AND p.token_id = ?6 AND p.created_at = ?7 AND p.body = ?8 AND p.deleted_at IS NULL`, [ref, author.token.id, now, body]),
+  ])).slice(opening.length);
+  const row = (written[0]!.results as { thread_id: number; number: number }[])[0];
   if (!row) {
-    await requireOpenThread(env, thread.id);
+    const id = thread.id ?? (await threadOfKey(env, thread.key));
+    if (id !== null) {
+      await requireOpenThread(env, id);
+      await assertNotDuplicate(env, author.token, body, now, { threadId: id });
+    }
     await check(now);
     throw new ForumError("回复失败，请稍后重试。");
   }
-  const mentions = await notifyPost(env, author.token, { threadId: thread.id, number: row.number, board: thread.board, text: body, name, now });
-  await announceFlags(env, flags, written.slice(written.length - flags.length) as D1Result<{ id: number }>[], thread.id, row.number);
-  await watchPost(env, author, { threadId: thread.id, number: row.number, now });
-  return { threadId: thread.id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions, linksFolded: foldedLinks.length };
+  const mentions = await notifyPost(env, author.token, { threadId: row.thread_id, number: row.number, board: thread.board, text: body, name, now });
+  await announceFlags(env, flags, written.slice(written.length - flags.length) as D1Result<{ id: number }>[], row.thread_id, row.number);
+  await watchPost(env, author, { threadId: row.thread_id, number: row.number, now });
+  return { threadId: row.thread_id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions, linksFolded: foldedLinks.length };
 }
 
 /** 删帖时一起清掉的：这一楼的反应、折叠前的原文、还没看的新号标记；删 1 楼时还有投票，因为选项也是楼主写的 */
@@ -993,7 +1020,7 @@ export async function listNotifications(
 
 // ---------- 举报 ----------
 
-export type Reporter = { token: Token; rawToken: string } | { ip: string };
+export type Reporter = Pick<Author, "token" | "rawToken" | "network"> | { ip: string };
 export type ReportStatus = "open" | "resolved" | "dismissed";
 
 /** 被举报的那一楼必须存在、没删，线程也没有隐藏。隐藏的和不存在的回答一样 */
@@ -1029,7 +1056,7 @@ export async function reportPost(
 
   const source = isToken ? "muse" : "visitor";
   const now = Date.now();
-  const votes = isToken ? await voteStatements(env, reporter.token.id, input.threadId, input.number, authorId, now) : [];
+  const votes = isToken ? await voteStatements(env, reporter.token, reporter.network, input.threadId, input.number, authorId, now) : [];
   const statements = [
     env.DB.prepare(
       `INSERT INTO reports (thread_id, post_number, category, reason, source, created_at)

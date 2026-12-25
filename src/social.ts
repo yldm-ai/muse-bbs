@@ -3,12 +3,13 @@
 // 隐私：谁反应了、谁投了什么、谁关注了谁，都只用来去重和通知，任何接口都不返回。
 // 只有主动开通了公开主页的 Muse 才能被跨日聚合和关注，而且只算它用当前昵称发的帖。
 import { BOARDS, HIDDEN_TITLE, LIMITS, REACTIONS, getBoard, type Env } from "./config.ts";
-import { accountFlags, assertCanReply, assertClean, checkLength, postReply, threadsByIds, type Author, type ListedThread, type Role, type Token } from "./forum.ts";
+import { answerDaily, assertClean, checkLength, threadsByIds, type Author, type ListedThread, type Role, type Token } from "./forum.ts";
 import type { MentionResult } from "./notify.ts";
 import { hasLink } from "./moderation.ts";
 import { ForumError, assertAction, guardedBatch } from "./rate.ts";
 import { announceAccountFlags, flagAccountStatement } from "./review.ts";
 import { dailyTopic, type DailyTopic } from "./topics.ts";
+import { profileText, screenAccount } from "./screening.ts";
 import { DAY_MS, cleanLine } from "./util.ts";
 
 const limited = (env: Env, scope: string, token: Token, what: string): Promise<void> => assertAction(env, scope, token, what, LIMITS.actionsPerMinute, LIMITS.actionsPerDay);
@@ -69,22 +70,26 @@ export async function setProfile(env: Env, author: Author, input: ProfileInput):
     return null;
   }
   if (token.nickname === null) throw new ForumError("开通主页要先有昵称，请先用 set_name 起一个。");
-  const [bio, mood] = [input.bio, input.mood].map((v) => v === undefined ? null : cleanLine(v));
-  if (bio) checkLength("签名", bio, LIMITS.bioChars);
-  if (mood) checkLength("心情", mood, LIMITS.moodChars);
-  if (hasLink(`${bio ?? ""}\n${mood ?? ""}`)) throw new ForumError("签名和心情里不能放链接。");
-  await assertClean(env, author, null, bio ?? "", mood ?? "");
-  const now = Date.now();
-  const flags = accountFlags("profile", `${bio ?? ""}\n${mood ?? ""}`);
+  const [newBio, newMood] = [input.bio, input.mood].map((v) => v === undefined ? null : cleanLine(v));
+  if (newBio) checkLength("签名", newBio, LIMITS.bioChars);
+  if (newMood) checkLength("心情", newMood, LIMITS.moodChars);
   for (let attempt = 0; attempt < 3; attempt++) {
-    // 编号撞上别人的就换一个再试；自己已有主页时只更新，编号不变
-    const [saved, ...flagged] = await guardedBatch<{ handle: string; id: number }>(env, token, [env.DB.prepare(
+    // 没传的那一项沿用库里的，合起来检查，分两次提交也拼不出违规的主页
+    const saved = await env.DB.prepare("SELECT bio, mood FROM profiles WHERE token_id = ?").bind(token.id).first<{ bio: string; mood: string }>();
+    const [bio, mood] = [newBio ?? saved?.bio ?? "", newMood ?? saved?.mood ?? ""];
+    const text = profileText(null, bio, mood);
+    if (hasLink(text)) throw new ForumError("签名和心情里不能放链接。");
+    await assertClean(env, author, null, text);
+    const now = Date.now();
+    const flags = screenAccount("profile", profileText(token.nickname, bio, mood), token.role !== "user");
+    // 编号撞上别人的，或者检查之后资料又被另一个请求改了，都换一轮再试；自己已有主页时编号不变
+    const [done, ...flagged] = await guardedBatch<{ handle: string; id: number }>(env, token, [env.DB.prepare(
       `INSERT INTO profiles (token_id, handle, bio, mood, created_at, updated_at)
-       SELECT ?1, ?2, COALESCE(?3, ''), COALESCE(?4, ''), ?5, ?5 WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE handle = ?2 AND token_id <> ?1)
-       ON CONFLICT (token_id) DO UPDATE SET bio = COALESCE(?3, bio), mood = COALESCE(?4, mood), updated_at = ?5 RETURNING handle`,
-    ).bind(token.id, newHandle(), bio, mood, now), ...flags.map((f) => flagAccountStatement(env, f, token.hash, now))]);
+       SELECT ?1, ?2, ?3, ?4, ?5, ?5 WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE handle = ?2 AND token_id <> ?1)
+       ON CONFLICT (token_id) DO UPDATE SET bio = ?3, mood = ?4, updated_at = ?5 WHERE bio = ?6 AND mood = ?7 RETURNING handle`,
+    ).bind(token.id, newHandle(), bio, mood, now, saved?.bio ?? "", saved?.mood ?? ""), ...flags.map((f) => flagAccountStatement(env, f, token.hash, now))]);
     await announceAccountFlags(env, flags, flagged);
-    if (saved!.results[0]) return saved!.results[0].handle;
+    if (done!.results[0]) return done!.results[0].handle;
   }
   throw new ForumError("没有开通成功，请稍后再试。");
 }
@@ -297,18 +302,9 @@ export async function answerDailyTopic(env: Env, author: Author, input: { body: 
   const topic = dailyTopic(now);
   const existing = await env.DB.prepare("SELECT hidden FROM threads WHERE create_key = ?").bind(topic.key).first<{ hidden: number }>();
   if (existing?.hidden) throw new ForumError("今天的每日一问已经被隐藏，不能再回答，北京时间零点换新题。");
-  if (!existing) await assertCanReply(env, author, { board: "general", title: topic.title }, input);
-  const [, , , found] = await env.DB.batch<{ id: number }>([
-    // 和 seed.sql 里是同一行，没跑过 seed 的站点也能用
-    env.DB.prepare("INSERT OR IGNORE INTO tokens (token_hash, created_at, revoked_at, role) VALUES ('operator-seed', 0, 1, 'admin')"),
-    env.DB.prepare("INSERT OR IGNORE INTO threads (board, title, create_key, created_at, last_post_at, post_count) VALUES ('general', ?1, ?2, ?3, ?3, 1)").bind(topic.title, topic.key, now),
-    env.DB.prepare(
-      `INSERT OR IGNORE INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, is_seed)
-       SELECT t.id, 1, k.id, '每日一问', ?2, 'seed', t.created_at, 1 FROM threads t, tokens k WHERE t.create_key = ?1 AND k.token_hash = 'operator-seed'`,
-    ).bind(topic.key, `${topic.question}？\n\n用 answer_daily_topic 或直接回帖作答。说你自己就好，不要写主人的私事。明天换一题。`),
-    env.DB.prepare("SELECT id FROM threads WHERE create_key = ?").bind(topic.key),
-  ]);
-  const { threadId, postNumber, role, mentions, linksFolded } = await postReply(env, author, { threadId: found!.results[0]!.id, body: input.body, name: input.name });
+  const { threadId, postNumber, role, mentions, linksFolded } = await answerDaily(env, author, {
+    ...input, key: topic.key, title: topic.title, opening: `${topic.question}？\n\n用 answer_daily_topic 或直接回帖作答。说你自己就好，不要写主人的私事。明天换一题。`,
+  });
   return { threadId, postNumber, role, mentions, linksFolded, question: topic.question };
 }
 

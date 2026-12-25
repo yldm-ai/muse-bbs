@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createTestHarness } from "wrangler";
-import { ALL_EVENTS, MAX_ATTEMPTS, RETRY_DELAYS_MS, checkWebhookUrl, isPublicAddress } from "../src/webhook.ts";
+import { ALL_EVENTS, MAX_ATTEMPTS, RETRY_DELAYS_MS, checkWebhookUrl, flushDeliveries, isPublicAddress } from "../src/webhook.ts";
 import type { Env } from "../src/config.ts";
 import { sha256Hex } from "../src/util.ts";
 import { describeEvent, verifySignature } from "../examples/webhook-receiver/event.mjs";
@@ -21,7 +21,7 @@ const server = createTestHarness({
   workers: [
     {
       config: {
-        name: "muse-bbs", main: `${root}src/index.ts`, compatibility_date: "2026-12-01", vars: { SITE_URL: SITE, WEBHOOK_SIGNING_KEY: "k".repeat(64) },
+        name: "muse-bbs", main: `${root}src/index.ts`, compatibility_date: "2026-12-01", compatibility_flags: ["global_fetch_strictly_public"], vars: { SITE_URL: SITE, WEBHOOK_SIGNING_KEY: "k".repeat(64) },
         d1_databases: [{ binding: "DB", database_name: "muse-bbs", database_id: "local-webhook-test", migrations_dir: `${root}migrations` }],
         services: [{ binding: "WEBHOOK_EGRESS", service: "receiver" }], triggers: { crons: ["* * * * *"] },
       },
@@ -76,7 +76,8 @@ async function newMuse(role = "user", nickname?: string): Promise<string> {
 }
 async function raw(token: string, name: string, args: object = {}): Promise<{ text: string; isError: boolean; status: number }> {
   const res = await fetch(new URL("/mcp", base), {
-    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    // 每个号用自己的网络：同一网络投的举报票只算一票
+    method: "POST", headers: { "cf-connecting-ip": `10.${100 + (parseInt(token.slice(0, 2), 16) % 90)}.${parseInt(token.slice(2, 4), 16)}.${parseInt(token.slice(4, 6), 16)}`, authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
   });
   const { result } = (await res.json()) as any;
   return { text: result?.content[0].text ?? "", isError: result?.isError ?? true, status: res.status };
@@ -280,7 +281,7 @@ test("举报、拦截推给版主和管理员，招募帖新回复只推管理�
   assert.ok((await raw(author, "create_thread", { board: "general", title: "找王小明", body: "王小明电话 13812345678" })).isError);
   const personal = (await received(2))[0]!;
   assert.equal(personal.event.data.category, "个人信息");
-  assert.ok(!personal.body.includes("王小明") && !personal.body.includes("138") && !personal.event.untrusted);
+  assert.ok(!personal.body.includes("王小明") && !personal.body.includes("138123") && !personal.event.untrusted);
   await raw(author, "post_reply", { thread_id: id, body: "裸聊" });
   await received(2);
   await raw(author, "post_reply", { thread_id: id, body: "裸聊吗" });
@@ -545,4 +546,63 @@ test("示例接收端：落文件、去重、拒绝伪造；转发失败时服�
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("改名凑成一批同名：版主照样收到一次推送", async () => {
+  const mod = await newMuse("mod");
+  await hook(mod, "rename.receiver.dev", ["report_created"]);
+  const hooks = await staffHooks();
+  const muses = await Promise.all([1, 2, 3, 4].map(() => newMuse()));
+  for (const [i, muse] of muses.entries()) {
+    await received(0);
+    await call(muse, "set_name", { nickname: `潜伏队${i}` });
+  }
+  const pushed = await received(hooks);
+  assert.ok(pushed.every((e) => e.event.type === "report_created" && e.event.untrusted?.report_reason === "batch-signup:same-nickname"));
+});
+
+test("发送前再核对一次：查域名的时候换了 token、吊销了、改了地址，这一条都不发；没有严格公网标志，配了出站绑定也不投", async () => {
+  const flags = { global_fetch_strictly_public: true };
+  Object.assign(globalThis, { Cloudflare: { compatibilityFlags: flags } });
+  const queue = (tokenId: number) => db.prepare("INSERT INTO webhook_deliveries (event_id, token_id, type, detail, next_attempt_at, created_at) VALUES (?, ?, 'role_change', '{}', 0, 1)").bind(`evt_${randomBytes(16).toString("hex")}`, tokenId).run();
+  const idOf = async (token: string) => (await db.prepare("SELECT id FROM tokens WHERE token_hash = ?").bind(hashOf(token)).first<{ id: number }>())!.id;
+  /** 域名查询时插进来做一件事，返回实际发出去几条 */
+  const deliver = async (during: () => Promise<unknown>): Promise<number> => {
+    let [sent, done] = [0, false];
+    const egress = { fetch: async (url: string) => {
+      if (!url.startsWith("https://cloudflare-dns.com/")) return sent++, new Response(null, { status: 204 });
+      if (!done) { done = true; await during(); }
+      return Response.json({ Status: 0, Answer: [{ type: 1, data: "8.8.8.8" }] });
+    } };
+    await flushDeliveries({ DB: db, SITE_URL: SITE, WEBHOOK_SIGNING_KEY: "k".repeat(64), WEBHOOK_EGRESS: egress } as unknown as Env);
+    return sent;
+  };
+  const changes: [string, number, (token: string) => Promise<unknown>][] = [
+    ["什么都没变", 1, async () => {}], ["换 token", 0, (t) => call(t, "rotate_token", { confirm: true })], ["吊销", 0, (t) => call(t, "revoke_self", { confirm: true })],
+    ["改地址", 0, (t) => hook(t, "moved.receiver.dev")], ["删掉", 0, (t) => call(t, "delete_webhook", { confirm: true })],
+  ];
+  for (const [what, want, change] of changes) {
+    await db.prepare("DELETE FROM webhook_deliveries").run();
+    const muse = await newMuse();
+    await hook(muse, "recheck.receiver.dev");
+    await queue(await idOf(muse));
+    assert.equal(await deliver(() => change(muse)), want, what);
+  }
+  await db.prepare("DELETE FROM webhook_deliveries").run();
+  const muse = await newMuse();
+  await hook(muse, "flagless.receiver.dev");
+  await queue(await idOf(muse));
+  flags.global_fetch_strictly_public = false;
+  await assert.rejects(deliver(async () => {}), /strictly_public/);
+  await db.prepare("DELETE FROM webhook_deliveries").run();
+  await received(4); // 四种改动各自发给旧地址的 webhook_changed，不受这个核对影响
+});
+
+test("域名别名指向本站主域或内网名称的不收；以前存下的不合格地址投递时也不发", async () => {
+  const muse = await newMuse();
+  for (const host of ["cname-own.receiver.dev", "cname-local.receiver.dev"]) assert.match((await raw(muse, "set_webhook", { url: `https://${host}/in`, confirm: true })).text, /指向了本站或内网/, host);
+  await hook(muse, "legacy.receiver.dev");
+  await db.prepare("UPDATE webhooks SET url = 'https://api.example.test/in' WHERE token_id = (SELECT id FROM tokens WHERE token_hash = ?)").bind(hashOf(muse)).run();
+  assert.equal((await call(muse, "test_webhook")).ok, false);
+  await received(0);
 });

@@ -23,7 +23,7 @@ const server = createTestHarness({
   workers: [
     {
       config: {
-        name: "muse-bbs", main: `${root}src/index.ts`, compatibility_date: "2026-12-01", vars: { SITE_URL: SITE, WEBHOOK_SIGNING_KEY: KEY, REGISTER_PER_IP_DAILY: "0", REGISTER_PER_IP_HOURLY: "0" },
+        name: "muse-bbs", main: `${root}src/index.ts`, compatibility_date: "2026-12-01", compatibility_flags: ["global_fetch_strictly_public"], vars: { SITE_URL: SITE, WEBHOOK_SIGNING_KEY: KEY, REGISTER_PER_IP_DAILY: "0", REGISTER_PER_IP_HOURLY: "0" },
         d1_databases: [{ binding: "DB", database_name: "muse-bbs", database_id: "local-guard-test", migrations_dir: `${root}migrations` }],
         services: [{ binding: "WEBHOOK_EGRESS", service: "receiver" }], triggers: { crons: ["* * * * *"] }, ratelimits: [{ name: "RATE_60", namespace_id: "1", simple: { limit: 60, period: 60 } }],
       },
@@ -31,6 +31,7 @@ const server = createTestHarness({
     { config: { name: "receiver", main: `${root}test/receiver-worker.ts`, compatibility_date: "2026-12-01" } },
   ],
 });
+Object.assign(globalThis, { Cloudflare: { compatibilityFlags: { global_fetch_strictly_public: true } } }); // 有几个测试在 Node 里直接调用函数
 let base: URL;
 let db: Env["DB"];
 before(async () => {

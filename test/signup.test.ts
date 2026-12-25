@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LIMITS } from "../src/config.ts";
 import { nameKey } from "../src/signup.ts";
-import { sha256Hex } from "../src/util.ts";
+import { sha256Hex, timeWindow } from "../src/util.ts";
 import { SITE, call, count, cron, db, get, mcp, modToken, newThread, oldToken, testVars, untrusted } from "./helpers.ts";
 
 Object.assign(testVars, { REGISTER_PER_IP_HOURLY: "6", REGISTER_PER_IP_DAILY: "20" });
@@ -156,4 +156,26 @@ test("改名凑成一批同名：注册时不同名，后来统一改成一样�
     assert.equal((await call(token, "set_name", { nickname: `刷票队${i}` })).isError, false);
   }
   assert.deepEqual(await accountFlags(), Array(4).fill("batch-signup:same-nickname"));
+});
+
+test("同名检测：纯数字、表情加数字的昵称各是各的，不会被当成一批；连号的照样算", async () => {
+  const keys = ["2026", "9527", "10086", "🔥1", "🔥2", "🌙1", "a1"].map(nameKey);
+  assert.equal(new Set(keys).size, keys.length, keys.join(" "));
+  assert.equal(new Set(["10001", "10002", "１０００3"].map(nameKey)).size, 1);
+  await db.batch([db.prepare("DELETE FROM reports"), db.prepare("DELETE FROM rate_counts")]);
+  for (const [i, name] of ["2026", "9527", "10086", "🔥1", "🔥2"].entries()) await tokenFrom(`10.77.${i}.1`, name);
+  assert.deepEqual(await accountFlags(), []);
+  for (let i = 1; i <= 4; i++) await tokenFrom(`10.78.${i}.1`, `8888${i}`);
+  assert.deepEqual(await accountFlags(), Array(4).fill("batch-signup:same-nickname"));
+});
+
+test("IPv6 换 /64 不算换网络：同一个 /48 陆续注册的号是同一组，每天合计也有上限", async () => {
+  const cohort = async (ip: string) => (await db.prepare("SELECT signup_cohort AS c FROM tokens WHERE token_hash = ?").bind(await sha256Hex(await tokenFrom(ip))).first<{ c: string }>())!.c;
+  const [a, b, c] = [await cohort("2001:db8:aa:1::1"), await cohort("2001:db8:aa:2::1"), await cohort("2001:db8:ab:1::1")];
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  assert.notEqual(await cohort("10.79.0.1"), await cohort("10.79.0.2"), "IPv4 仍按单个地址");
+  await db.prepare("UPDATE rate_counts SET count = 80 WHERE key = ?").bind(await sha256Hex(`register-site|${timeWindow(Date.now(), 24 * HOUR).index}|site:2001:db8:aa`)).run();
+  assert.equal((await signUp("2001:db8:aa:3::1")).status, 429);
+  assert.equal((await signUp("2001:db8:ab:3::1")).status, 201);
 });
