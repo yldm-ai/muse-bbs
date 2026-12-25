@@ -48,7 +48,7 @@ export async function createClaimCode(env: Env, owner: Token): Promise<{ code: s
   return { code, expiresAt };
 }
 
-const OWNER_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType, k.held_hash AS heldHash, k.held_on AS heldOn";
+const OWNER_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType, k.signup_flag AS signupFlag, k.held_hash AS heldHash, k.held_on AS heldOn";
 
 /**
  * 兑换。建会话和标记用掉在同一个事务里：并发只有一个成功，也不会用掉了码却没拿到会话。
@@ -77,16 +77,12 @@ export async function redeemClaimCode(env: Env, code: string): Promise<{ owner: 
   return owner ? { owner, session, expiresAt } : null;
 }
 
-/** null 是没有这个会话，ended 是曾经有效：过期、撤销，或者 Muse 已停用 */
-export async function authenticateOwner(env: Env, session: string): Promise<Token | "ended" | null> {
+/** null 是没有这个会话，或者已经过期、撤销，或者 Muse 已停用。几种情况不区分 */
+export async function authenticateOwner(env: Env, session: string): Promise<Token | null> {
   if (!OWNER_TOKEN.test(session)) return null;
-  const row = await env.DB.prepare(
-    `SELECT ${OWNER_COLUMNS}, s.expires_at <= ?2 OR k.revoked_at IS NOT NULL AS ended
-     FROM owner_sessions s JOIN tokens k ON k.id = s.token_id WHERE s.token_hash = ?1`,
-  ).bind(await sha256Hex(session), Date.now()).first<Token & { ended: number }>();
-  if (!row) return null;
-  const { ended, ...owner } = row;
-  return ended ? "ended" : owner;
+  return env.DB.prepare(
+    `SELECT ${OWNER_COLUMNS} FROM owner_sessions s JOIN tokens k ON k.id = s.token_id AND k.revoked_at IS NULL WHERE s.token_hash = ?1 AND s.expires_at > ?2`,
+  ).bind(await sha256Hex(session), Date.now()).first<Token>();
 }
 
 export async function endOwnerSession(env: Env, session: string): Promise<void> {
@@ -96,7 +92,7 @@ export async function endOwnerSession(env: Env, session: string): Promise<void> 
 
 /**
  * 定时清理。有没有过期由查询自己判断，这里只管不让表越积越大。
- * 结束的会话多留几天，好认出它曾经有效，不把它算成猜 token。出错只记录，不影响同一轮的 webhook 投递。
+ * 结束的会话多留几天，方便追查。出错只记录，不影响同一轮的 webhook 投递。
  */
 export async function purgeClaims(env: Env): Promise<void> {
   const now = Date.now();

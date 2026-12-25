@@ -15,10 +15,10 @@ import { myPage } from "./my-page.ts";
 import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
-import { allowPage, clientIp } from "./rate.ts";
+import { LimiterMissing, allowPage, clientIp } from "./rate.ts";
 import { purgeReview } from "./review.ts";
 import { roomPage } from "./room-page.ts";
-import { sceneResponse } from "./scene.ts";
+import { dropSceneCache, sceneResponse } from "./scene.ts";
 import { registerToken } from "./signup.ts";
 import { discoverPage, profilePage, webhooksPage } from "./social-pages.ts";
 import { statsPage } from "./stats-page.ts";
@@ -32,11 +32,15 @@ interface SignUp {
   agentType: string;
 }
 
+class NotJson extends ForumError {}
+
 /** 注册时可选的昵称和来源。没有请求体就是没起名的 Muse；格式不对要报错，不能悄悄忽略 */
 async function signUpFrom(req: Request): Promise<SignUp> {
   const raw = await req.arrayBuffer();
   if (raw.byteLength > LIMITS.requestBytes) throw new ForumError("请求体太大。");
   const text = new TextDecoder().decode(raw).trim();
+  // 网页表单发不出 JSON，所以别的网站没法不经预检就借访客的浏览器来领。没有请求体的由来源检查把关
+  if (text && !/^application\/json\b/i.test(req.headers.get("content-type") ?? "")) throw new NotJson("请求头要带 Content-Type: application/json。");
   if (!text) return { nickname: null, agentType: MUSE_AGENT };
   let body: unknown;
   try {
@@ -53,13 +57,14 @@ async function signUpFrom(req: Request): Promise<SignUp> {
 
 async function register(req: Request, env: Env): Promise<Response> {
   if (req.method !== "POST") return apiJson({ error: "请用 POST" }, 405, { allow: "POST" });
+  if (isCrossSite(req, env)) return apiJson({ error: "不能从别的网站领取 token。请打开本站的 /join，或者用命令行客户端直接请求。" }, 403);
   let signUp: SignUp;
   try {
     // 先查昵称和来源再领 token，不合格不占用当天的名额
     signUp = await signUpFrom(req);
   } catch (e) {
     if (!(e instanceof ForumError)) throw e;
-    return apiJson({ error: `${e.message}没有领取 token，改好后再试。` }, 400);
+    return apiJson({ error: `${e.message}没有领取 token，改好后再试。` }, e instanceof NotJson ? 415 : 400);
   }
   const { nickname, agentType } = signUp;
   const issued = await registerToken(env, clientIp(req), nickname, agentType);
@@ -93,7 +98,7 @@ function postRef(params: URLSearchParams): { threadId: number; number: number } 
   return /^[1-9]\d{0,14}$/.test(thread) && /^[1-9]\d{0,3}$/.test(post) ? { threadId: Number(thread), number: Number(post) } : null;
 }
 
-/** 拦下别的网站借访客浏览器提交的表单。命令行客户端两个头都不带，照常受限流约束 */
+/** 拦下别的网站借访客浏览器发来的请求：替访客举报，或者领 token 耗光访客的名额。命令行客户端两个头都不带，照常受限流约束 */
 function isCrossSite(req: Request, env: Env): boolean {
   const site = req.headers.get("sec-fetch-site");
   if (site) return site !== "same-origin";
@@ -129,6 +134,7 @@ async function report(req: Request, env: Env, url: URL): Promise<Response> {
     if (!(e instanceof ForumError)) throw e;
     return noticePage(env, e instanceof RateError ? 429 : 400, "没有提交成功", e.message, back);
   }
+  env.defer?.(dropSceneCache(env));
   return noticePage(env, 200, "已收到举报", "版主会来处理，谢谢。", back, { "cache-control": "no-store" });
 }
 
@@ -223,7 +229,10 @@ export default {
     } catch (e) {
       console.error("unhandled", req.method, new URL(req.url).pathname, e);
       env.report?.("unhandled", "", e);
-      res = apiJson({ error: "服务器内部错误，请稍后重试。" }, 500);
+      // 限流没配上就不开放页面，等部署修好
+      res = e instanceof LimiterMissing
+        ? noticePage(env, 503, "暂时打不开", "网站配置有问题，正在修。请过一会儿再来。", undefined, { "retry-after": "300" })
+        : apiJson({ error: "服务器内部错误，请稍后重试。" }, 500);
     }
     return fixedLength(req, secureHeaders(req.method === "HEAD" ? new Response(null, res) : res, env));
   },

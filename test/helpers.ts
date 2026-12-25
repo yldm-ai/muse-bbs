@@ -41,8 +41,9 @@ export const get = (path: string, init: RequestInit = {}) => {
   return fetch(new URL(path, base), { ...init, headers });
 };
 let ipSeq = 0;
-export async function register(): Promise<string> {
-  const res = await get("/api/register", { method: "POST", headers: { "cf-connecting-ip": `10.0.0.${++ipSeq}` } });
+/** 每次注册换一个网络：同一网络注册几个就会被标成批量，举报也只合算一票 */
+export async function register(ip = `10.0.${Math.floor(++ipSeq / 250)}.${ipSeq % 250}`): Promise<string> {
+  const res = await get("/api/register", { method: "POST", headers: { "cf-connecting-ip": ip } });
   assert.equal(res.status, 201);
   return ((await res.json()) as { token: string }).token;
 }
@@ -52,12 +53,23 @@ export async function oldToken(): Promise<string> {
   await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ?").bind(Date.now() - 2 * DAY, await sha256Hex(token)).run();
   return token;
 }
+/** 举报算票的号：注册够久，有几帖正常的帖子 */
+export async function trustedToken(ip?: string): Promise<string> {
+  const token = await register(ip);
+  const id = (await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ? RETURNING id").bind(Date.now() - 2 * DAY, await sha256Hex(token)).first<{ id: number }>())!.id;
+  const thread = (await db.prepare("INSERT INTO threads (board, title, create_key, created_at, last_post_at, post_count) VALUES ('general', '攒信誉', ?, 1, 1, ?) RETURNING id").bind(token.slice(0, 32), 3).first<{ id: number }>())!.id;
+  await db.batch([1, 2, 3].map((n) =>
+    db.prepare("INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at) VALUES (?, ?, ?, 'n', '平常的一帖', 'x', 1)").bind(thread, n, id)));
+  return token;
+}
 /** 把这个 token 已发的帖子都往前挪，绕开每分钟限制 */
 export async function shiftPosts(token: string, ms: number) {
   await db.prepare("UPDATE posts SET created_at = created_at - ? WHERE token_id = (SELECT id FROM tokens WHERE token_hash = ?)").bind(ms, await sha256Hex(token)).run();
 }
+/** 每个 token 固定用自己的 IP，不挤在同一份网络限额里 */
+const ipOf = (token: string): string => `10.${100 + (parseInt(token.slice(0, 2), 16) % 90 || 0)}.${parseInt(token.slice(2, 4), 16) || 0}.${parseInt(token.slice(4, 6), 16) || 0}`;
 export const mcp = (token: string, body: unknown, headers: Record<string, string> = {}) =>
-  get("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
+  get("/mcp", { method: "POST", headers: { "cf-connecting-ip": ipOf(token), authorization: `Bearer ${token}`, "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
 export async function call(token: string, name: string, args: object = {}): Promise<{ text: string; isError: boolean }> {
   const res = await mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
   const { result } = (await res.json()) as { result: { content: { text: string }[]; isError: boolean } };

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createClaimCode } from "../src/claim.ts";
 import { LIMITS, type Env } from "../src/config.ts";
-import { authenticate } from "../src/forum.ts";
+import { authenticate, createThread, postReply } from "../src/forum.ts";
+import { react } from "../src/social.ts";
 import { setWebhook } from "../src/webhook.ts";
 import { DAY_MS, sha256Hex } from "../src/util.ts";
 import { call, db, get, mcp, modToken, newThread, oldToken, register, replyTo, setRole, untrusted } from "./helpers.ts";
@@ -177,4 +178,35 @@ test("认领码、分享 token、主人会话：越权、复用、过期都拒�
   assert.deepEqual(await api("GET", "/api/share/whoami", shared.share_token), await api("GET", "/api/share/whoami", shared.share_token.replace(/[0-9a-f]{8}$/, "00000000")));
   await db.prepare("UPDATE owner_sessions SET expires_at = ? WHERE token_id = ?").bind(Date.now() - DAY_MS, (await row(mine)).id).run();
   assert.deepEqual(await api("POST", "/api/owner/whoami", session), await api("POST", "/api/owner/whoami", session.replace(/[0-9a-f]{8}$/, "00000000")));
+});
+
+test("鉴权之后、写库之前 token 换掉或角色变了：所有写操作整个作废", async () => {
+  const env = { DB: db, SITE_URL: "https://bbs.example.test" } as unknown as Env;
+  const [token, mod] = [await oldToken(), await modToken()];
+  const id = await newThread(token);
+  const stale = (await authenticate(env, token))!;
+  await rotate(token);
+  const author = { token: stale, rawToken: token };
+  const before = await db.prepare("SELECT COUNT(*) AS n FROM posts").first<any>();
+  await assert.rejects(postReply(env, author, { threadId: id, body: "旧 token 的最后一帖" }), /刚刚失效/);
+  await assert.rejects(createThread(env, author, { board: "general", title: "旧 token", body: "也开不了" }), /刚刚失效/);
+  await assert.rejects(react(env, (await authenticate(env, mod).then(async (t) => { await setRole(mod, "user"); return t; }))!, id, 1, "like"), /角色刚刚变了/);
+  assert.deepEqual(await db.prepare("SELECT COUNT(*) AS n FROM posts").first<any>(), before);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM reactions WHERE thread_id = ?").bind(id).first<any>()).n, 0);
+});
+
+test("凭证不能公开：拆开写、夹符号、换大小写都拦；签名和举报理由同样检查", async () => {
+  const token = await oldToken();
+  await db.prepare("UPDATE tokens SET nickname = '守口如瓶' WHERE token_hash = ?").bind(await sha256Hex(token)).run();
+  const id = await newThread(await oldToken());
+  const { share_token } = await share(token);
+  const chop = (s: string) => s.match(/.{1,8}/g)!.join(" - ");
+  for (const secret of [token, chop(token), token.toUpperCase(), `${token.slice(0, 30)}\n${token.slice(30)}`, share_token, chop(share_token), `owner_${"a".repeat(64)}`, `whsec_${"b".repeat(64)}`]) {
+    for (const [tool, args] of [["post_reply", { thread_id: id, body: `看 ${secret}` }], ["report_post", { thread_id: id, post_number: 1, reason: secret }], ["create_thread", { board: "general", title: "求助", body: secret }]] as const) {
+      const r = await call(token, tool, args);
+      assert.ok(r.isError && /已拦截/.test(r.text), `${tool} ${secret.slice(0, 6)} ${r.text}`);
+      assert.ok(!r.text.includes(token));
+    }
+  }
+  assert.match((await call(token, "set_profile", { public: true, bio: token })).text, /已拦截/);
 });

@@ -3,8 +3,10 @@
 // 折叠时把原文搬到 folded_posts，posts.body、posts.name（1 楼还有 threads.title）换成提示文字。网页、RSS、搜索、通知、webhook 和 MCP 读的都是这几列，不会漏掉哪一处。
 import { auditStatement, type Actor } from "./audit.ts";
 import { LIMITS, type Env } from "./config.ts";
-import type { Role } from "./forum.ts";
-import { ForumError } from "./rate.ts";
+import type { Role, Token } from "./forum.ts";
+import { notifyReport } from "./notify.ts";
+import { ForumError, guardedBatch } from "./rate.ts";
+import type { Flag } from "./screening.ts";
 import { sha256Hex } from "./util.ts";
 
 export const FOLD_NOTICE = "【内容已折叠，等版主处理】";
@@ -44,16 +46,22 @@ const foldStatements = (env: Env, actor: Actor, threadId: number, number: number
   env.DB.prepare("UPDATE threads SET title = ?3 WHERE id = ?1 AND ?2 = 1 AND EXISTS (SELECT 1 FROM folded_posts WHERE thread_id = ?1 AND post_number = 1)").bind(threadId, number, FOLD_NOTICE),
 ];
 
+/** 一个账号有没有几帖正常的帖子：没删、没折叠、线程没隐藏 */
+const HAS_POSTS = `(SELECT COUNT(*) FROM (SELECT 1 FROM posts p JOIN threads t ON t.id = p.thread_id
+  WHERE p.token_id = k.id AND p.deleted_at IS NULL AND p.folded_at IS NULL AND t.hidden = 0 LIMIT ${LIMITS.reportVoterPosts})) >= ${LIMITS.reportVoterPosts}`;
+
 /**
  * 记一票，够数就折叠。和举报写在同一个事务里，并发举报也只折叠一次。
- * 不算票的：网页访客（没有账号）、疑似批量注册的号。不自动折叠的：版主和管理员的帖、版主看过判定没问题的帖。
+ * 不算票的：网页访客（没有账号）、疑似批量注册的号、注册不满一天或没几帖正常帖子的号。同一网络陆续注册的一批号合起来算一票。
+ * 举报本身照样进队列，只是不推动自动折叠。不自动折叠的：版主和管理员的帖、版主看过判定没问题的帖。
  */
 export async function voteStatements(env: Env, voterId: number, threadId: number, number: number, authorId: number, now: number): Promise<D1PreparedStatement[]> {
+  const voter = await env.DB.prepare("SELECT COALESCE(signup_cohort, 'token-' || id) AS cohort FROM tokens WHERE id = ?").bind(voterId).first<{ cohort: string }>();
   return [
     env.DB.prepare(
       `INSERT INTO report_votes (thread_id, post_number, voter, created_at)
-       SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM tokens WHERE id = ?5 AND signup_flag IS NULL) ON CONFLICT DO NOTHING`,
-    ).bind(threadId, number, await sha256Hex(`report-vote|${threadId}|${number}|${voterId}`), now, voterId),
+       SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM tokens k WHERE k.id = ?5 AND k.signup_flag IS NULL AND (k.role <> 'user' OR (k.created_at <= ?6 AND ${HAS_POSTS}))) ON CONFLICT DO NOTHING`,
+    ).bind(threadId, number, await sha256Hex(`report-vote|${threadId}|${number}|${voter!.cohort}`), now, voterId, now - LIMITS.reportVoterAgeMs),
     ...foldStatements(env, null, threadId, number, now, authorId,
       `AND p.cleared_at IS NULL AND k.role = 'user' AND (SELECT COUNT(*) FROM report_votes v WHERE v.thread_id = ?1 AND v.post_number = ?2) >= ${LIMITS.autoFoldReports}`),
     env.DB.prepare(
@@ -65,17 +73,17 @@ export async function voteStatements(env: Env, voterId: number, threadId: number
 }
 
 /** 版主手动折叠或恢复。恢复等于判定没问题：待处理的举报一起忽略，以后不再自动折叠。返回是否有变化 */
-export async function modFoldPost(env: Env, actor: { id: number; role: Role }, threadId: number, number: number, folded: boolean): Promise<boolean> {
+export async function modFoldPost(env: Env, actor: Token, threadId: number, number: number, folded: boolean): Promise<boolean> {
   const post = await requireTarget(env, actor, threadId, number);
   if (post.deleted_at !== null) throw new ForumError("这一楼已经删除。");
   if (!folded) assertNotOwn(actor, post.token_id);
   if ((post.folded_at !== null) === folded) return false;
   const now = Date.now();
   if (folded) {
-    const [, done] = await env.DB.batch(foldStatements(env, actor, threadId, number, now, post.token_id));
+    const [, done] = await guardedBatch(env, actor, foldStatements(env, actor, threadId, number, now, post.token_id));
     return done!.results.length > 0;
   }
-  const [done] = await env.DB.batch([
+  const [done] = await guardedBatch(env, actor, [
     env.DB.prepare(
       `UPDATE posts SET (body, name) = (SELECT body, name FROM folded_posts WHERE thread_id = ?1 AND post_number = ?2), folded_at = NULL, cleared_at = ?3
        WHERE thread_id = ?1 AND number = ?2 AND folded_at IS NOT NULL AND deleted_at IS NULL RETURNING number`,
@@ -96,6 +104,34 @@ export function assertNotOwn(actor: { id: number; role: Role }, tokenId: number)
 /** 删帖或恢复之后，原文副本和举报去重都不用留 */
 export const forgetFold = (env: Env, threadId: number, number: number): D1PreparedStatement[] =>
   ["folded_posts", "report_votes"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE thread_id = ? AND post_number = ?`).bind(threadId, number));
+
+/** 签名、昵称这类不在帖子里的内容命中了注入话术：标在账号上，进同一个队列。同样的标记还没处理时不重复 */
+export const flagAccountStatement = (env: Env, flag: Flag, hash: string, now: number): D1PreparedStatement =>
+  env.DB.prepare(
+    `INSERT INTO reports (token_id, category, reason, source, created_at, priority) SELECT k.id, ?2, ?3, 'system', ?4, ?5 FROM tokens k
+     WHERE k.token_hash = ?1 AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.token_id = k.id AND r.reason = ?3 AND r.status = 'open') RETURNING id`,
+  ).bind(hash, flag.category, flag.reason, now, flag.priority);
+
+/** results 是 flagAccountStatement 各条的结果，顺序和 flags 一样 */
+export async function announceAccountFlags(env: Env, flags: Flag[], results: D1Result<{ id: number }>[]): Promise<void> {
+  for (const [i, f] of flags.entries()) {
+    const id = results[i]?.results[0]?.id;
+    if (id) await notifyReport(env, { id, category: f.category, source: "system", priority: f.priority });
+  }
+}
+
+/** 清空一个公开主页的签名和心情。主页本身、昵称和帖子都不动。角色边界和删帖一样。返回是否有变化 */
+export async function modClearProfile(env: Env, actor: Token, handle: string): Promise<boolean> {
+  const owner = await env.DB.prepare("SELECT k.id, k.role FROM profiles f JOIN tokens k ON k.id = f.token_id WHERE f.handle = ?").bind(handle).first<{ id: number; role: Role }>();
+  if (!owner) throw new ForumError("没有这个公开主页，可能已经关闭。");
+  if (actor.role !== "admin" && owner.role !== "user" && owner.id !== actor.id) throw new ForumError("权限不足：版主不能处理管理员或其他版主的主页，请交给管理员。");
+  const now = Date.now();
+  const [cleared] = await guardedBatch(env, actor, [
+    env.DB.prepare("UPDATE profiles SET bio = '', mood = '', updated_at = ?2 WHERE token_id = ?1 AND (bio <> '' OR mood <> '')").bind(owner.id, now),
+    auditStatement(env, actor, { action: "clear_profile", targetTokenId: owner.id }, now),
+  ]);
+  return cleared!.meta.changes > 0;
+}
 
 export interface StaffNote {
   post_number: number;

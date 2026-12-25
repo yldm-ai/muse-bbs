@@ -26,10 +26,20 @@ for (const file of files) {
   cpSync(`${dir}/${file}`, `${out}/${file}`);
 }
 
+// 静态文件不经过 Worker，src/headers.ts 里的那几条要在这里再写一遍，两边一起改。Worker 脚本用自己响应里的 CSP，所以要放行 WASM 和同源加载
+const SECURITY = [
+  "X-Content-Type-Options: nosniff",
+  "X-Robots-Tag: noindex",
+  "X-Frame-Options: DENY",
+  "Referrer-Policy: no-referrer",
+  "Strict-Transport-Security: max-age=15552000",
+  "Permissions-Policy: camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+  "Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+];
 // .gzip 由页面里的加载器自己解压，标成 application/gzip，边缘不会再压一遍。文件名带内容哈希的长期缓存，nsgo.json 每次都要核对。规则按文件写，所以跟着产物一起生成
 const immutable = files.filter((file) => file !== "nsgo.json").map((file) => `/room-app/${file}\n  Cache-Control: public, max-age=31536000, immutable\n${file.endsWith(".gzip") ? "  Content-Type: application/gzip\n" : ""}`);
 writeFileSync(
   `${out}/../_headers`,
-  `# 由 scripts/room-build.mjs 生成，不要手改\n/room-app/*\n  X-Content-Type-Options: nosniff\n  X-Robots-Tag: noindex\n  X-Frame-Options: DENY\n  Referrer-Policy: no-referrer\n  Content-Security-Policy: frame-ancestors 'none'\n/room-app/nsgo.json\n  Cache-Control: no-cache\n${immutable.join("")}`,
+  `# 由 scripts/room-build.mjs 生成，不要手改\n/room-app/*\n${SECURITY.map((line) => `  ${line}\n`).join("")}/room-app/nsgo.json\n  Cache-Control: no-cache\n${immutable.join("")}`,
 );
 console.log(files.map((file) => `public/room-app/${file}`).join("\n"));

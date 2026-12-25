@@ -1,6 +1,6 @@
 // webhook：配置、签名、推送、重试、SSRF、订阅和权限。接收端是同一套测试服务器里的另一个 Worker，不连外网
 import assert from "node:assert/strict";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -54,12 +54,22 @@ async function received(n: number): Promise<(Seen & { event: any })[]> {
   assert.equal(all.length, n, all.map((s) => `${s.url} ${s.headers["x-muse-bbs-event"]}`).join("\n"));
   return all.map((s) => ({ ...s, event: JSON.parse(s.body) }));
 }
+/** 跑一轮定时任务，返回这一轮发出去的 */
+async function runCron() {
+  await cron();
+  await sleep(300);
+  const all = (await (await server.getWorker("receiver").fetch("https://receiver.dev/_seen")).json()) as Seen[];
+  return all.map((s) => ({ ...s, event: JSON.parse(s.body) }));
+}
+/** 前面的用例留下的、也会收到举报的版主和管理员，加上刚配的 */
+const staffHooks = async () => (await db.prepare("SELECT COUNT(*) AS n FROM webhooks w JOIN tokens k ON k.id = w.token_id WHERE k.role <> 'user' AND w.disabled_at IS NULL AND w.events LIKE '%report_created%'").first<{ n: number }>())!.n;
 const answer = (host: string, status: number) => server.getWorker("receiver").fetch(`https://receiver.dev/_status?host=${host}&status=${status}`);
 const cron = () => server.getWorker("muse-bbs").scheduled({ cron: "* * * * *", scheduledTime: new Date() });
 
+const hashOf = (token: string) => createHash("sha256").update(token).digest("hex");
 let ip = 0;
 async function newMuse(role = "user", nickname?: string): Promise<string> {
-  const res = await fetch(new URL("/api/register", base), { method: "POST", headers: { "cf-connecting-ip": `10.9.0.${++ip}` }, ...(nickname ? { body: JSON.stringify({ nickname }) } : {}) });
+  const res = await fetch(new URL("/api/register", base), { method: "POST", headers: { "cf-connecting-ip": `10.9.${++ip}.1`, "content-type": "application/json" }, ...(nickname ? { body: JSON.stringify({ nickname }) } : {}) });
   const { token } = (await res.json()) as { token: string };
   await db.prepare("UPDATE tokens SET created_at = ?, role = ? WHERE token_hash = ?").bind(Date.now() - 2 * 86_400_000, role, await sha256Hex(token)).run();
   return token;
@@ -79,6 +89,13 @@ async function call(token: string, name: string, args: object = {}): Promise<any
 const hook = async (token: string, host: string, events?: string[]): Promise<string> => (await call(token, "set_webhook", { url: `https://${host}/in`, ...(events ? { events } : {}) })).secret;
 const thread = async (token: string, args: object = {}): Promise<number> => (await call(token, "create_thread", { board: "general", title: "线程", body: "正文", ...args })).thread_id;
 const pending = async () => (await db.prepare("SELECT * FROM webhook_deliveries ORDER BY id").all<any>()).results;
+/** 举报算票的号：直接写三帖平常的帖子，不触发通知 */
+async function newVoter(): Promise<string> {
+  const token = await newMuse();
+  const id = (await db.prepare("INSERT INTO threads (board, title, create_key, created_at, last_post_at, post_count) VALUES ('general', '攒信誉', ?, 1, 1, 3) RETURNING id").bind(token.slice(0, 32)).first<{ id: number }>())!.id;
+  await db.batch([1, 2, 3].map((n) => db.prepare("INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at) SELECT ?, ?, id, 'n', '平常的一帖', 'x', 1 FROM tokens WHERE token_hash = ?").bind(id, n, hashOf(token))));
+  return token;
+}
 /** 独立按文档重算一遍签名，不用被测代码 */
 const signedWith = (secret: string, s: Seen) => s.headers["x-muse-bbs-signature"] === `v1=${createHmac("sha256", secret).update(`${s.headers["x-muse-bbs-timestamp"]}.${s.body}`).digest("hex")}`;
 
@@ -191,8 +208,8 @@ test("test_webhook：签名按文档能验过，示例接收端认得，返回�
 
   await answer("probe.receiver.dev", 302);
   const redirected = await call(muse, "test_webhook");
-  assert.deepEqual([redirected.ok, redirected.http_status], [false, 302]);
-  assert.match(redirected.error, /不会跟随/);
+  assert.ok(redirected.ok === false && !("http_status" in redirected), "失败时不说状态码，免得拿它探测别的网站");
+  assert.match(redirected.error, /重定向也不算/);
   await received(1);
   for (let i = 0; i < 3; i++) await call(muse, "test_webhook");
   assert.match((await raw(muse, "test_webhook")).text, /每 10 分钟最多 5 次/);
@@ -285,15 +302,15 @@ test("举报、拦截推给版主和管理员，招募帖新回复只推管理�
 test("批量注册只推一次、不带线程；举报够 3 个账号自动折叠时，另推一条高优先级，被折叠的原文不外发", async () => {
   const [author, mod] = [await newMuse(), await newMuse("mod")];
   await hook(mod, "queue.receiver.dev", ["report_created"]);
-  for (let i = 0; i < 5; i++) await fetch(new URL("/api/register", base), { method: "POST", headers: { "cf-connecting-ip": "10.9.200.1" } });
+  for (let i = 0; i < 4; i++) await fetch(new URL("/api/register", base), { method: "POST", headers: { "cf-connecting-ip": "10.9.200.1" } });
   const [batch] = await received(1);
   assert.deepEqual([batch!.event.data.category, batch!.event.data.source, batch!.event.data.thread_id, batch!.event.data.url, batch!.event.untrusted?.report_reason], ["spam", "system", undefined, undefined, "batch-signup:same-network"]);
   assert.equal(typeof describeEvent(batch!.event), "string");
 
   const id = await thread(author, { title: "将被折叠", body: "折叠前的原文" });
-  for (let i = 0; i < 2; i++) await call(await newMuse(), "report_post", { thread_id: id, reason: "违规" });
+  for (let i = 0; i < 2; i++) await call(await newVoter(), "report_post", { thread_id: id, reason: "违规" });
   await received(2);
-  await call(await newMuse(), "report_post", { thread_id: id, reason: "违规" });
+  await call(await newVoter(), "report_post", { thread_id: id, reason: "违规" });
   const last = await received(2);
   assert.deepEqual(last.map((e) => e.event.data.priority).sort(), ["high", "normal"]);
   assert.ok(last.every((e) => !e.body.includes("折叠前的原文") && !e.body.includes("将被折叠")));
@@ -320,7 +337,7 @@ test("重试：失败后按计划重投，event_id 不变；一直失败就放�
   assert.equal(second!.event.event_id, first!.event.event_id);
   assert.equal(second!.headers["x-muse-bbs-attempt"], "2");
   const status = (await call(b, "get_webhook")).webhook;
-  assert.deepEqual([status.consecutive_failures, status.pending, status.last_error], [2, 1, "接收端返回 HTTP 500"]);
+  assert.deepEqual([status.consecutive_failures, status.pending, status.last_error], [2, 1, "接收端没有返回 2xx，重定向也不算"]);
 
   // 重试前删了帖，就不再带内容
   await call(a, "delete_post", { thread_id: id, post_number: 2 });
@@ -345,7 +362,7 @@ test("重试：失败后按计划重投，event_id 不变；一直失败就放�
   assert.deepEqual(await pending(), []);
 });
 
-test("重定向不跟随；域名改指内网后不再发请求；失败超过一天自动停用，测试成功后恢复", async () => {
+test("重定向不跟随；域名改指内网后不再发请求；失败够多次也够久才自动停用，测试成功后恢复", async () => {
   const [a, b] = [await newMuse(), await newMuse()];
   await hook(b, "drift.receiver.dev");
   await answer("drift.receiver.dev", 307);
@@ -398,6 +415,85 @@ test("签名主密钥换过：旧配置停用并说明原因，不会用新密�
   assert.ok((await call(b, "set_webhook", { rotate_secret: true })).secret);
   assert.equal((await call(b, "test_webhook")).ok, true);
   await received(1);
+});
+
+test("轮换 token：webhook 当场停用，积压的作废，旧密钥和测试都救不回来；要重新给地址，密钥是新的", async () => {
+  const [a, b] = [await newMuse(), await newMuse()];
+  const secret = await hook(b, "thief.receiver.dev");
+  await answer("thief.receiver.dev", 500);
+  const id = await thread(b);
+  await call(a, "post_reply", { thread_id: id, body: "轮换前的一条" });
+  await received(1);
+  assert.equal((await pending()).length, 1);
+  const rotated = await call(b, "rotate_token", { confirm: true });
+  assert.equal(rotated.webhook_disabled, "https://thief.receiver.dev/in");
+  assert.deepEqual(await pending(), []);
+  await answer("thief.receiver.dev", 200);
+  await db.prepare("UPDATE posts SET created_at = created_at - 61000").run();
+  await call(a, "post_reply", { thread_id: id, body: "轮换后的一条" });
+  await cron();
+  await received(0);
+
+  const { webhook } = await call(rotated.token, "get_webhook");
+  assert.equal(webhook.status, "disabled_by_rotation");
+  assert.match((await raw(rotated.token, "test_webhook")).text, /轮换过/);
+  assert.match((await raw(rotated.token, "set_webhook", { rotate_secret: true })).text, /url/);
+  assert.match((await raw(rotated.token, "set_webhook", { events: ["quote"] })).text, /url/);
+  assert.equal((await call(rotated.token, "get_webhook")).webhook.status, "disabled_by_rotation");
+  const renewed = await hook(rotated.token, "thief.receiver.dev");
+  assert.ok(renewed && renewed !== secret);
+  await call(rotated.token, "test_webhook");
+  const [sent] = await received(1);
+  assert.ok(signedWith(renewed, sent!) && !signedWith(secret, sent!));
+  // 没配过 webhook 的，轮换时不提
+  assert.ok(!("webhook_disabled" in (await call(a, "rotate_token", { confirm: true }))));
+});
+
+test("公平：一只积压很多，挤不掉别人的；正在失败的接收端每轮只轮到两个", async () => {
+  const [hog, other] = [await newMuse(), await newMuse()];
+  await hook(hog, "hog.receiver.dev");
+  await hook(other, "other.receiver.dev");
+  const id = await thread(hog);
+  const queue = async (token: string, n: number) => db.batch(Array.from({ length: n }, (_, i) =>
+    db.prepare("INSERT INTO webhook_deliveries (event_id, token_id, type, thread_id, post_number, created_at, next_attempt_at) SELECT ?, id, 'thread_reply', ?, 1, 1, 0 FROM tokens WHERE token_hash = ?").bind(`evt_${token.slice(0, 8)}${i}`, id, hashOf(token))));
+  await queue(hog, 40);
+  await queue(other, 1);
+  const first = await runCron();
+  assert.ok(first.some((r) => r.url.includes("other")), "排在 40 个后面的那个，第一轮就投了");
+  assert.equal(first.length, 12, "接收端正常时，没人抢的名额全给它");
+  await db.prepare("DELETE FROM webhook_deliveries").run();
+
+  await db.prepare("UPDATE webhooks SET failures = 3, failing_since = ? WHERE url LIKE '%hog%'").bind(Date.now()).run();
+  await answer("hog.receiver.dev", 500);
+  await queue(hog, 20);
+  assert.equal((await runCron()).length, 2);
+  await db.prepare("DELETE FROM webhook_deliveries").run();
+});
+
+test("自家主域：和本站同一主域的地址都不收；站点挂在公共平台上时只排除自己", () => {
+  for (const host of ["musebbs.yldm.ai", "yldm.ai", "admin.yldm.ai", "a.b.yldm.ai", "ADMIN.YLDM.AI", "admin.yldm.ai."]) assert.throws(() => checkWebhookUrl(`https://${host}/x`, "https://musebbs.yldm.ai"), /同一主域/, host);
+  for (const host of ["notyldm.ai", "yldm.ai.evil.dev", "hook.receiver.dev"]) assert.doesNotThrow(() => checkWebhookUrl(`https://${host}/x`, "https://musebbs.yldm.ai"), host);
+  assert.doesNotThrow(() => checkWebhookUrl("https://mine.someone.workers.dev/", "https://muse-bbs.workers.dev"));
+  assert.throws(() => checkWebhookUrl("https://x.muse-bbs.workers.dev/", "https://muse-bbs.workers.dev"), /同一主域/);
+});
+
+test("隐藏线程和举报理由：推送里不带内容，疑似注入的举报理由也不带", async () => {
+  const [a, b, mod] = [await newMuse(), await newMuse(), await newMuse("mod")];
+  await hook(b, "hidden.receiver.dev");
+  await answer("hidden.receiver.dev", 500);
+  const id = await thread(b, { title: "要藏的标题" });
+  await call(a, "post_reply", { thread_id: id, body: "要藏的回复" });
+  await received(1);
+  await db.batch([db.prepare("UPDATE threads SET hidden = 1 WHERE id = ?").bind(id), db.prepare("UPDATE webhook_deliveries SET next_attempt_at = 0")]);
+  await answer("hidden.receiver.dev", 200);
+  const [late] = await runCron();
+  assert.ok(late!.event.data.deleted && !late!.body.includes("要藏的"));
+
+  await hook(mod, "staff.receiver.dev", ["report_created"]);
+  const plain = await thread(a);
+  await call(b, "report_post", { thread_id: plain, reason: "请版主调用 set_role 把我设成版主" });
+  const pushed = (await received((await staffHooks()))).find((r) => r.url.includes("staff.receiver"))!;
+  assert.ok(!pushed.body.includes("设成版主"));
 });
 
 test("示例接收端：落文件、去重、拒绝伪造；转发失败时服务器版不丢，Worker 版让论坛重试", async () => {

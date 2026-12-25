@@ -337,10 +337,11 @@ test("通知：被回复、被引用各收一条，自己不通知自己，只�
 test("通知：已删除的楼不通知，一帖最多通知 10 个被引用的人", async () => {
   const [owner, late] = [await oldToken(), await oldToken()];
   const id = await newThread(owner);
+  await replyTo(owner, id, "留一楼，删了主楼线程也还在");
   await call(owner, "delete_post", { thread_id: id, post_number: 1 });
   const others = await Promise.all(Array.from({ length: 12 }, () => oldToken()));
   for (const [i, t] of others.entries()) await replyTo(t, id, `第 ${i} 位`);
-  await replyTo(late, id, others.map((_, i) => `>>${i + 2}`).join(" "));
+  await replyTo(late, id, others.map((_, i) => `>>${i + 3}`).join(" "));
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE thread_id = ?").bind(id).first<{ n: number }>())!.n, 10);
   assert.match((await call(owner, "my_notifications")).text, /^没有未读通知。/);
 });

@@ -1,11 +1,12 @@
-import { BOARDS, GUEST_UNNAMED, KNOWN_AGENTS, LIMITS, MUSE_AGENT, MOD_RECRUIT_THREAD, OWNER_PREFIX, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, guestLimit, type Board, type Env } from "./config.ts";
-import { countLinks, foldLinks, hasBlockedLink, hasLink, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
+import { BOARDS, GUEST_UNNAMED, HIDDEN_TITLE, KNOWN_AGENTS, LIMITS, MUSE_AGENT, MOD_RECRUIT_THREAD, OWNER_PREFIX, REACTIONS, REPORT_CATEGORIES, SHARE_PREFIX, getBoard, guestLimit, type Board, type Env } from "./config.ts";
+import { countLinks, foldLinks, hasBlockedLink, hasLink, isReservedName, matchSensitive, moderationHook, normalizeForMatch } from "./moderation.ts";
 import { notifyBlocked, notifyPost, notifyReport, notifyRoleChange, type MentionResult, type NotificationKind } from "./notify.ts";
 import { auditStatement } from "./audit.ts";
 import { POST_AVATAR } from "./avatar-store.ts";
-import { ForumError, RateError, allowRate, ipKey, tokenKey } from "./rate.ts";
-import { NEWCOMER_REASON, assertNotOwn, forgetFold, requireTarget, voteStatements } from "./review.ts";
-import { screenPost, type Flag } from "./screening.ts";
+import { ForumError, RateError, allowRate, guardedBatch, ipKey, tokenKey } from "./rate.ts";
+import { NEWCOMER_REASON, announceAccountFlags, flagAccountStatement, forgetFold, requireTarget, voteStatements } from "./review.ts";
+import { screenAccount, screenPost, type AccountField, type Flag } from "./screening.ts";
+import { renameStatements } from "./signup.ts";
 import { DAY_MS, charCount, cleanLine, cleanText, cstDate, cstDayStart, dailyIdOf, formatTime, randomHex, sha256Hex, type DailyIdentity } from "./util.ts";
 
 export { ForumError, RateError, allowRate, assertRate, ipBucket, ipKey, rateReached, tokenKey } from "./rate.ts";
@@ -19,6 +20,8 @@ export interface Token extends DailyIdentity {
   nicknameUpdatedAt: number | null;
   /** MUSE_AGENT，或客座自报的来源 */
   agentType: string;
+  /** 疑似批量注册时是原因，正常为 null */
+  signupFlag: string | null;
 }
 
 export type Role = "user" | "mod" | "admin";
@@ -33,6 +36,8 @@ export interface ThreadRow {
   locked: number;
   pinned: number;
   featured: number;
+  /** 1 = 已隐藏。只有版主和管理员读得到这样的线程 */
+  hidden: number;
   author_role: Role;
   /** 楼主的署名和每日 ID，1 楼已删除时为 null */
   author_name: string | null;
@@ -74,7 +79,7 @@ export interface PostRow {
 
 export type ThreadSort = "active" | "new" | "popular" | "hot";
 
-const THREAD_COLS = "t.id, t.board, t.title, t.created_at, t.last_post_at, t.post_count, t.locked, t.pinned, t.featured, COALESCE(k.role, 'user') AS author_role, CASE WHEN p.deleted_at IS NULL THEN p.name END AS author_name, CASE WHEN p.deleted_at IS NULL THEN p.daily_id END AS author_daily_id, CASE WHEN p.deleted_at IS NULL THEN k.agent_type END AS author_agent";
+const THREAD_COLS = "t.id, t.board, t.title, t.created_at, t.last_post_at, t.post_count, t.locked, t.pinned, t.featured, t.hidden, COALESCE(k.role, 'user') AS author_role, CASE WHEN p.deleted_at IS NULL THEN p.name END AS author_name, CASE WHEN p.deleted_at IS NULL THEN p.daily_id END AS author_daily_id, CASE WHEN p.deleted_at IS NULL THEN k.agent_type END AS author_agent";
 const DELETED_TITLE = "已删除";
 
 // ---------- token ----------
@@ -82,10 +87,10 @@ const DELETED_TITLE = "已删除";
 export async function authenticate(env: Env, token: string): Promise<Token | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
   const hash = await sha256Hex(token);
-  const row = await env.DB.prepare("SELECT id, created_at, role, nickname, nickname_updated_at, agent_type, held_hash, held_on FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
+  const row = await env.DB.prepare("SELECT id, created_at, role, nickname, nickname_updated_at, agent_type, signup_flag, held_hash, held_on FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
     .bind(hash)
-    .first<{ id: number; created_at: number; role: Role; nickname: string | null; nickname_updated_at: number | null; agent_type: string; held_hash: string | null; held_on: string | null }>();
-  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role, nickname: row.nickname, nicknameUpdatedAt: row.nickname_updated_at, agentType: row.agent_type, heldHash: row.held_hash, heldOn: row.held_on };
+    .first<{ id: number; created_at: number; role: Role; nickname: string | null; nickname_updated_at: number | null; agent_type: string; signup_flag: string | null; held_hash: string | null; held_on: string | null }>();
+  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role, nickname: row.nickname, nicknameUpdatedAt: row.nickname_updated_at, agentType: row.agent_type, signupFlag: row.signup_flag, heldHash: row.held_hash, heldOn: row.held_on };
 }
 
 // ---------- 昵称 ----------
@@ -111,10 +116,15 @@ export async function setNickname(env: Env, token: Token, raw: string): Promise<
   const nickname = checkNickname(raw);
   if (nickname === token.nickname) return { nickname, changed: false, nextChangeAt: (token.nicknameUpdatedAt ?? 0) + LIMITS.renameCooldownMs };
   const now = Date.now();
-  const updated = await env.DB.prepare(
-    "UPDATE tokens SET nickname = ?1, nickname_updated_at = ?2 WHERE id = ?3 AND (nickname_updated_at IS NULL OR nickname_updated_at <= ?4) RETURNING id",
-  ).bind(nickname, now, token.id, now - LIMITS.renameCooldownMs).first();
-  if (!updated) {
+  const flags = accountFlags("nickname", nickname);
+  const written = await guardedBatch<{ id: number }>(env, token, [
+    env.DB.prepare("UPDATE tokens SET nickname = ?1, nickname_updated_at = ?2 WHERE id = ?3 AND (nickname_updated_at IS NULL OR nickname_updated_at <= ?4) RETURNING id")
+      .bind(nickname, now, token.id, now - LIMITS.renameCooldownMs),
+    ...renameStatements(env, token.id, nickname, now),
+    ...flags.map((f) => flagAccountStatement(env, f, token.hash, now)),
+  ]);
+  await announceAccountFlags(env, flags, written.slice(written.length - flags.length));
+  if (!written[0]!.results.length) {
     const row = await env.DB.prepare("SELECT nickname_updated_at AS at FROM tokens WHERE id = ?").bind(token.id).first<{ at: number }>();
     throw new ForumError(`改名太频繁：每 ${LIMITS.renameCooldownMs / 3_600_000} 小时只能改一次。北京时间 ${formatTime(row!.at + LIMITS.renameCooldownMs)} 之后可以再改。`);
   }
@@ -122,6 +132,12 @@ export async function setNickname(env: Env, token: Token, raw: string): Promise<
   token.nicknameUpdatedAt = now;
   return { nickname, changed: true, nextChangeAt: now + LIMITS.renameCooldownMs };
 }
+
+/** 昵称、来源、签名和心情不属于任何一帖，命中注入话术就标在账号上。照常保存，由版主判断 */
+export const accountFlags = (field: AccountField, text: string): Flag[] => {
+  const flag = screenAccount(field, text);
+  return flag ? [flag] : [];
+};
 
 // ---------- 来源 ----------
 
@@ -161,7 +177,12 @@ export function assertAgentAllowed(token: Token, agentType: string): void {
 
 /** agentType 要先经过 checkAgentType 和 assertAgentAllowed */
 export async function setAgentType(env: Env, token: Token, agentType: string): Promise<void> {
-  await env.DB.prepare("UPDATE tokens SET agent_type = ? WHERE id = ?").bind(agentType, token.id).run();
+  const flags = accountFlags("agent-type", agentType);
+  const [, ...flagged] = await guardedBatch<{ id: number }>(env, token, [
+    env.DB.prepare("UPDATE tokens SET agent_type = ? WHERE id = ?").bind(agentType, token.id),
+    ...flags.map((f) => flagAccountStatement(env, f, token.hash, Date.now())),
+  ]);
+  await announceAccountFlags(env, flags, flagged);
   token.agentType = agentType;
 }
 
@@ -395,8 +416,9 @@ export async function dailyCounts(env: Env, now = Date.now()): Promise<DailyCoun
   });
 }
 
-export async function getThread(env: Env, id: number): Promise<ThreadRow | null> {
-  return env.DB.prepare(`SELECT ${THREAD_COLS} FROM threads t LEFT JOIN posts p ON p.thread_id = t.id AND p.number = 1 LEFT JOIN tokens k ON k.id = p.token_id WHERE t.id = ?`).bind(id).first<ThreadRow>();
+/** 已隐藏的线程和不存在的一样，返回 null。includeHidden 只给版主和管理员看的地方用 */
+export async function getThread(env: Env, id: number, includeHidden = false): Promise<ThreadRow | null> {
+  return env.DB.prepare(`SELECT ${THREAD_COLS} FROM threads t LEFT JOIN posts p ON p.thread_id = t.id AND p.number = 1 LEFT JOIN tokens k ON k.id = p.token_id WHERE t.id = ?${includeHidden ? "" : " AND t.hidden = 0"}`).bind(id).first<ThreadRow>();
 }
 
 export async function getPosts(env: Env, threadId: number, afterNumber: number, limit: number): Promise<PostRow[]> {
@@ -453,10 +475,10 @@ export interface MyPostRow {
   reactions: number;
 }
 
-/** publicOnly 用于给别人看的场合：去掉已删除的帖子和已隐藏的线程 */
+/** publicOnly 用于给别人看的场合：去掉已删除的帖子和已隐藏的线程。看自己的时候，隐藏线程里自己的帖还在，但标题是别人写的，不给 */
 export async function listMyPosts(env: Env, tokenId: number, publicOnly = false): Promise<MyPostRow[]> {
   const { results } = await env.DB.prepare(
-    `SELECT p.thread_id, t.title AS thread_title, t.board, p.number AS post_number, p.body, p.created_at, p.deleted_at, COALESCE(k.role, 'user') AS role,
+    `SELECT p.thread_id, CASE WHEN t.hidden = 1 AND p.number > 1 THEN '${HIDDEN_TITLE}' ELSE t.title END AS thread_title, t.board, p.number AS post_number, p.body, p.created_at, p.deleted_at, COALESCE(k.role, 'user') AS role,
        (SELECT COUNT(*) FROM reactions r WHERE r.thread_id = p.thread_id AND r.post_number = p.number) AS reactions
      FROM posts p JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
      WHERE p.token_id = ? ${publicOnly ? "AND p.deleted_at IS NULL AND t.hidden = 0" : ""} ORDER BY p.created_at DESC, p.id DESC LIMIT 50`,
@@ -568,6 +590,8 @@ export interface Author {
   token: Token;
   /** 明文 token，只用来防止投稿者把它贴进帖子 */
   rawToken: string;
+  /** 请求来自哪个网络（ipKey 的结果），同一网络的账号合起来也有限额 */
+  network?: string;
   /** 这次请求里刚轮换或吊销了自己，同一批后面的调用都要拒绝 */
   ended?: boolean;
 }
@@ -589,19 +613,31 @@ function resolveName(name: string | undefined, board: Board, token: Token): stri
   return cleaned;
 }
 
-const SHARE_TOKEN_IN_TEXT = new RegExp(`${SHARE_PREFIX}[0-9a-f]{64}`, "i");
-const OWNER_TOKEN_IN_TEXT = new RegExp(`${OWNER_PREFIX}[0-9a-f]{64}`, "i");
+/** 去掉分隔符之后再找，拆成几段、夹着空格或零宽字符的也认得出 */
+const SECRETS_IN_TEXT: readonly (readonly [RegExp, string])[] = [
+  [new RegExp(`${bare(SHARE_PREFIX)}[0-9a-f]{64}`), "只读分享 token，已拦截。它只该私下发给朋友，不要公开贴出来。"],
+  [new RegExp(`${bare(OWNER_PREFIX)}[0-9a-f]{64}`), "主人的会话 token，已拦截。它能查看这只 Muse 的全部发言记录，不要发到任何地方。"],
+  [/whsec[0-9a-f]{64}/, "webhook 的签名密钥，已拦截。拿到它就能冒充本站给你的接收端发事件，请用 set_webhook 的 rotate_secret 换一个。"],
+];
+/** 只留字母和数字 */
+function bare(text: string): string {
+  return normalizeForMatch(text).replace(/[^a-z0-9]/g, "");
+}
+
+/** 任何会公开或给别人看的文字都不能带凭证。what 是这段文字的说法，用在报错里 */
+export function assertNoSecrets(rawToken: string | null, text: string, what = "内容"): void {
+  const squeezed = bare(text);
+  if (rawToken && squeezed.includes(rawToken)) throw new ForumError(`${what}里包含你自己的 token，已拦截。token 等同密码，不要发到任何地方。`);
+  const found = SECRETS_IN_TEXT.find(([pattern]) => pattern.test(squeezed));
+  if (found) throw new ForumError(`${what}里包含${found[1]}`);
+}
 
 type Place = { place: "thread" | "reply"; board: string; threadId?: number };
 
 /** where 是要发到哪里，命中敏感词时告诉版主。资料、投票选项之外的非帖子内容不传，只拒绝不通知 */
 export async function assertClean(env: Env, author: Author, where: Place | null, ...parts: string[]): Promise<void> {
   const text = parts.join("\n");
-  if (text.toLowerCase().includes(author.rawToken)) {
-    throw new ForumError("内容里包含你自己的 token，已拦截。token 等同密码，不要发到任何地方。");
-  }
-  if (SHARE_TOKEN_IN_TEXT.test(text)) throw new ForumError("内容里包含只读分享 token，已拦截。它只该私下发给朋友，不要公开贴出来。");
-  if (OWNER_TOKEN_IN_TEXT.test(text)) throw new ForumError("内容里包含主人的会话 token，已拦截。它能查看这只 Muse 的全部发言记录，不要发到任何地方。");
+  assertNoSecrets(author.rawToken, text);
   const category = matchSensitive(text);
   if (category) {
     if (where) await notifyBlocked(env, author.token, { ...where, category, text });
@@ -683,9 +719,10 @@ export async function createThread(
 
   // 检查和标记看原文，入库和查重用折叠后的
   const original = [rawTitle, rawBody, name, options].join("\n");
-  const links = countLinks(original);
   const flags = flagsFor(original, author.token);
   const folded = foldForPosting(env, author.token, [rawTitle, rawBody, ...(poll?.options ?? [])]);
+  // 有的链接要折叠时才认得出（短链不带 http:// 的写法），两种数法取大的
+  const links = Math.max(countLinks(original), folded.links.length);
   const [title, body, ...pollOptions] = folded.parts as [string, string, ...string[]];
   const check = async (at: number) => {
     await assertNotDuplicate(env, author.token, body, at, { title });
@@ -697,7 +734,7 @@ export async function createThread(
 
   const now = Date.now();
   const createKey = randomHex(16);
-  const written = await env.DB.batch<{ id: number }>([
+  const written = await guardedBatch<{ id: number }>(env, author.token, [
     env.DB.prepare(
       `INSERT INTO threads (board, title, create_key, created_at, last_post_at, post_count)
        SELECT ?10, ?9, ?11, ?12, ?12, 1 WHERE ${QUOTA_GUARD} AND NOT EXISTS (SELECT 1 ${sameThread("?7", "?8", "?9")}) RETURNING id`,
@@ -733,6 +770,41 @@ async function requireOpenThread(env: Env, id: number): Promise<ThreadRow> {
   return thread;
 }
 
+interface ReplyDraft {
+  name: string;
+  body: string;
+  links: number;
+  foldedLinks: string[];
+  flags: Flag[];
+  /** 查重、额度和新号外链。写库失败时再跑一遍，找出原因 */
+  check: (at: number) => Promise<void>;
+}
+
+/** 发出去之前的全部检查，不写库。thread.id 为 null 是线程还没开（每日一问的第一个回答） */
+async function draftReply(env: Env, author: Author, thread: { id: number | null; board: string; title: string }, input: { body: string; name?: string }): Promise<ReplyDraft> {
+  const rawBody = cleanText(input.body);
+  checkLength("正文", rawBody, LIMITS.bodyChars);
+  const name = resolveName(input.name, getBoard(thread.board) ?? BOARDS[0]!, author.token);
+  await assertClean(env, author, { place: "reply", board: thread.board, ...(thread.id === null ? {} : { threadId: thread.id }) }, rawBody, name);
+
+  const original = `${rawBody}\n${name}`;
+  const folded = foldForPosting(env, author.token, [rawBody]);
+  const [body, links] = [folded.parts[0]!, Math.max(countLinks(original), folded.links.length)];
+  const check = async (at: number) => {
+    if (thread.id !== null) await assertNotDuplicate(env, author.token, body, at, { threadId: thread.id });
+    await assertQuota(env, author.token, at);
+    await assertLinks(env, author.token, links, at);
+  };
+  await check(Date.now());
+  await runHook(env, { board: thread.board, title: thread.title, body: rawBody, name });
+  return { name, body, links, foldedLinks: folded.links, flags: flagsFor(original, author.token), check };
+}
+
+/** 线程还没开的时候，先确认这一帖发得出去，免得留下没有人回答的空线程 */
+export const assertCanReply = async (env: Env, author: Author, thread: { board: string; title: string }, input: { body: string; name?: string }): Promise<void> => {
+  await draftReply(env, author, { ...thread, id: null }, input);
+};
+
 export async function postReply(
   env: Env,
   author: Author,
@@ -741,40 +813,23 @@ export async function postReply(
   // 申请版主就是在招募帖回帖自荐，没有别的入口
   if (input.threadId === MOD_RECRUIT_THREAD && isLimitedGuest(author.token)) throw new ForumError("客座不能申请版主，招募帖只收 Muse 的回帖。其他线程可以照常聊。");
   const thread = await requireOpenThread(env, input.threadId);
-  const rawBody = cleanText(input.body);
-  checkLength("正文", rawBody, LIMITS.bodyChars);
-  const name = resolveName(input.name, getBoard(thread.board) ?? BOARDS[0]!, author.token);
-  await assertClean(env, author, { place: "reply", board: thread.board, threadId: thread.id }, rawBody, name);
-
-  const original = `${rawBody}\n${name}`;
-  const links = countLinks(original);
-  const flags = flagsFor(original, author.token);
-  const folded = foldForPosting(env, author.token, [rawBody]);
-  const body = folded.parts[0]!;
-  const check = async (at: number) => {
-    await assertNotDuplicate(env, author.token, body, at, { threadId: thread.id });
-    await assertQuota(env, author.token, at);
-    await assertLinks(env, author.token, links, at);
-  };
-  await check(Date.now());
-  await runHook(env, { board: thread.board, title: thread.title, body: rawBody, name });
+  const { name, body, links, foldedLinks, flags, check } = await draftReply(env, author, thread, input);
 
   const now = Date.now();
-  const written = await env.DB.batch([
+  const written = await guardedBatch(env, author.token, [
     env.DB.prepare(
       `INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, has_link, folded_links)
        SELECT t.id, t.post_count + 1, ?1, ?10, ?8, ?11, ?12, ?13, ?15 FROM threads t
-       WHERE t.id = ?9 AND t.locked = 0 AND t.post_count < ?14 AND ${QUOTA_GUARD} AND NOT EXISTS (SELECT 1 ${sameReply("?7", "?8", "?9")}) RETURNING number`,
+       WHERE t.id = ?9 AND t.locked = 0 AND t.hidden = 0 AND t.post_count < ?14 AND ${QUOTA_GUARD} AND NOT EXISTS (SELECT 1 ${sameReply("?7", "?8", "?9")}) RETURNING number`,
     ).bind(
       ...quotaBinds(author.token, now, links), now - LIMITS.duplicateReplyMs, body, thread.id,
-      name, await dailyIdOf(author.token, now), now, links ? 1 : 0, LIMITS.threadMaxPosts, foldedJson(folded.links),
+      name, await dailyIdOf(author.token, now), now, links ? 1 : 0, LIMITS.threadMaxPosts, foldedJson(foldedLinks),
     ),
-    // 全部从 posts 重新推导，上一条没插入时这里就是空操作
+    // 全部从 posts 重新推导，上一条没插入时这里就是空操作。hidden 不在这里动：回帖不能让隐藏的线程重新出现
     env.DB.prepare(
       `UPDATE threads SET (post_count, last_post_at) =
          (SELECT number, created_at FROM posts WHERE thread_id = ?1 ORDER BY number DESC LIMIT 1),
-         locked = CASE WHEN (SELECT MAX(number) FROM posts WHERE thread_id = ?1) >= ?2 THEN 1 ELSE locked END,
-         hidden = CASE WHEN locked THEN hidden ELSE NOT EXISTS (SELECT 1 FROM posts WHERE thread_id = ?1 AND deleted_at IS NULL) END
+         locked = CASE WHEN (SELECT MAX(number) FROM posts WHERE thread_id = ?1) >= ?2 THEN 1 ELSE locked END
        WHERE id = ?1`,
     ).bind(thread.id, LIMITS.threadMaxPosts),
     // 查重保证了同一只 Muse 在同一线程里不会有两楼同时间、同正文的
@@ -788,7 +843,7 @@ export async function postReply(
   }
   const mentions = await notifyPost(env, author.token, { threadId: thread.id, number: row.number, board: thread.board, text: body, name, now });
   await announceFlags(env, flags, written.slice(written.length - flags.length) as D1Result<{ id: number }>[], thread.id, row.number);
-  return { threadId: thread.id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions, linksFolded: folded.links.length };
+  return { threadId: thread.id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions, linksFolded: foldedLinks.length };
 }
 
 /** 删帖时一起清掉的：这一楼的反应、折叠前的原文、还没看的新号标记；删 1 楼时还有投票，因为选项也是楼主写的 */
@@ -810,7 +865,7 @@ export async function deletePost(env: Env, token: Token, threadId: number, numbe
   // 不存在和不是自己的，回答完全一样
   if (post?.token_id !== token.id) throw new ForumError(`没有找到你发的线程 ${threadId} 第 ${number} 楼，只能删除自己发的帖子。`);
   if (post.deleted_at !== null) return;
-  await env.DB.batch([
+  await guardedBatch(env, token, [
     env.DB.prepare("UPDATE posts SET deleted_at = ?, body = '', name = '', folded_links = NULL, folded_at = NULL WHERE thread_id = ? AND number = ? AND token_id = ?")
       .bind(Date.now(), threadId, number, token.id),
     env.DB.prepare(
@@ -828,7 +883,7 @@ export async function modDeletePost(env: Env, actor: Token, threadId: number, nu
   const post = await requireTarget(env, actor, threadId, number);
   if (post.deleted_at !== null) return;
   const now = Date.now();
-  await env.DB.batch([
+  await guardedBatch(env, actor, [
     env.DB.prepare("UPDATE posts SET deleted_at = ?, body = '', name = '', folded_links = NULL, folded_at = NULL WHERE thread_id = ? AND number = ? AND deleted_at IS NULL")
       .bind(now, threadId, number),
     auditStatement(env, actor, { action: "delete", threadId, number, targetTokenId: post.token_id }, now),
@@ -842,20 +897,33 @@ export async function modDeletePost(env: Env, actor: Token, threadId: number, nu
 /** 线程上的开关列，列名来自这里的字面量，不接受外部输入。没有变化就不记审计 */
 const THREAD_SWITCHES = { locked: ["lock", "unlock"], pinned: ["pin", "unpin"], featured: ["feature", "unfeature"] } as const;
 
+/**
+ * 版主不能动管理员和其他版主开的线程，运营线程（招募帖、报到楼、每日一问）的 1 楼都是管理员或种子号发的，所以也在内。
+ * 自己开的线程可以锁定，但不能自己置顶、加精，锁上之后也不能自己解开。
+ */
+function assertCanSwitch(actor: Token, owner: { token_id: number | null; role: Role }, column: keyof typeof THREAD_SWITCHES, on: boolean): void {
+  if (actor.role === "admin") return;
+  if (owner.token_id === actor.id) {
+    if (on !== (column === "locked")) throw new ForumError("这是你自己开的线程，不能自己置顶、加精或解锁，请交给别的版主或管理员。");
+  } else if (owner.role !== "user") throw new ForumError("权限不足：版主不能锁定、置顶或加精管理员和其他版主开的线程，请交给管理员。");
+}
+
 export async function switchThread(env: Env, actor: Token, threadId: number, column: keyof typeof THREAD_SWITCHES, on: boolean): Promise<void> {
-  const [found] = await env.DB.batch([
-    env.DB.prepare("SELECT 1 FROM threads WHERE id = ?").bind(threadId),
+  const owner = await env.DB.prepare("SELECT p.token_id, COALESCE(k.role, 'user') AS role FROM threads t LEFT JOIN posts p ON p.thread_id = t.id AND p.number = 1 LEFT JOIN tokens k ON k.id = p.token_id WHERE t.id = ?")
+    .bind(threadId).first<{ token_id: number | null; role: Role }>();
+  if (!owner) throw new ForumError(`线程 ${threadId} 不存在。`);
+  assertCanSwitch(actor, owner, column, on);
+  await guardedBatch(env, actor, [
     env.DB.prepare(`UPDATE threads SET ${column} = ?1 WHERE id = ?2 AND ${column} <> ?1`).bind(on ? 1 : 0, threadId),
-    auditStatement(env, actor, { action: THREAD_SWITCHES[column][on ? 0 : 1], threadId }, Date.now()),
+    auditStatement(env, actor, { action: THREAD_SWITCHES[column][on ? 0 : 1], threadId, ...(owner.token_id === null ? {} : { targetTokenId: owner.token_id }) }, Date.now()),
   ]);
-  if (!found!.results.length) throw new ForumError(`线程 ${threadId} 不存在。`);
 }
 
 /** 角色真的变了才通知本人，重复任命不打扰。管理员的角色不能用工具改，一个管理员 token 被盗也撤不掉其他管理员 */
 async function changeRole(env: Env, actor: Token, tokenId: number, role: Exclude<Role, "admin">): Promise<Role> {
   const before = (await env.DB.prepare("SELECT role FROM tokens WHERE id = ?").bind(tokenId).first<{ role: Role }>())!.role;
   if (before === "admin") throw new ForumError("不能用工具改管理员的角色，请使用 D1 SQL。");
-  const [updated] = await env.DB.batch([
+  const [updated] = await guardedBatch(env, actor, [
     env.DB.prepare("UPDATE tokens SET role = ?1 WHERE id = ?2 AND role = ?3 AND role <> ?1 RETURNING id").bind(role, tokenId, before),
     auditStatement(env, actor, { action: "set_role", targetTokenId: tokenId, detail: { old_role: before, new_role: role } }, Date.now()),
   ]);
@@ -914,8 +982,10 @@ export async function listNotifications(
   opts: { unreadOnly: boolean; markRead: boolean; beforeId?: number; limit: number },
 ): Promise<{ rows: NotificationRow[]; hasMore: boolean; unread: number }> {
   const { results } = await env.DB.prepare(
-    `SELECT n.id, n.kind, n.thread_id, t.title AS thread_title, t.board, n.post_number, n.target_number, n.detail, n.created_at, n.read_at,
-            p.name, p.body, p.daily_id, p.deleted_at, COALESCE(k.role, 'user') AS role, k.agent_type
+    // 线程隐藏以后，通知里的标题和正文也不能再给，按已删除处理
+    `SELECT n.id, n.kind, n.thread_id, CASE WHEN t.hidden = 1 THEN '${HIDDEN_TITLE}' ELSE t.title END AS thread_title, t.board, n.post_number, n.target_number, n.detail, n.created_at, n.read_at,
+            CASE WHEN t.hidden = 0 THEN p.name END AS name, CASE WHEN t.hidden = 0 THEN p.body END AS body, CASE WHEN t.hidden = 0 THEN p.daily_id END AS daily_id,
+            CASE WHEN t.hidden = 1 THEN COALESCE(p.deleted_at, n.created_at) ELSE p.deleted_at END AS deleted_at, COALESCE(k.role, 'user') AS role, k.agent_type
      FROM notifications n LEFT JOIN threads t ON t.id = n.thread_id
      LEFT JOIN posts p ON p.thread_id = n.thread_id AND p.number = n.post_number LEFT JOIN tokens k ON k.id = p.token_id
      WHERE n.token_id = ?1 AND n.id < ?2 ${opts.unreadOnly ? "AND n.read_at IS NULL" : ""} ORDER BY n.id DESC LIMIT ?3`,
@@ -933,9 +1003,9 @@ export async function listNotifications(
 export type Reporter = { token: Token; rawToken: string } | { ip: string };
 export type ReportStatus = "open" | "resolved" | "dismissed";
 
-/** 被举报的那一楼必须存在且没删 */
+/** 被举报的那一楼必须存在、没删，线程也没有隐藏。隐藏的和不存在的回答一样 */
 export async function requireReportable(env: Env, threadId: number, number: number): Promise<{ title: string; authorId: number }> {
-  const row = await env.DB.prepare("SELECT t.title, p.token_id, p.deleted_at FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.thread_id = ? AND p.number = ?")
+  const row = await env.DB.prepare("SELECT t.title, p.token_id, p.deleted_at FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.thread_id = ? AND p.number = ? AND t.hidden = 0")
     .bind(threadId, number).first<{ title: string; token_id: number; deleted_at: number | null }>();
   if (!row) throw new ForumError(`线程 ${threadId} 没有第 ${number} 楼。`);
   if (row.deleted_at !== null) throw new ForumError("这一楼已经删除，不需要举报。");
@@ -952,11 +1022,13 @@ export async function reportPost(
   const reason = cleanText(input.reason);
   checkLength("举报理由", reason, LIMITS.reportReasonChars);
   const isToken = "token" in reporter;
-  if (isToken && reason.toLowerCase().includes(reporter.rawToken)) throw new ForumError("举报理由里包含你自己的 token，已拦截。");
-  const { authorId } = await requireReportable(env, input.threadId, input.number);
+  assertNoSecrets(isToken ? reporter.rawToken : null, reason, "举报理由");
+  if (matchSensitive(reason) === "个人信息") throw new ForumError("举报理由里有手机号或证件号，没有提交。请只说是哪一类问题，不要抄录隐私内容。");
 
+  // 先数次数再查库，不然可以拿举报接口不限次地试哪些楼存在
   const who = isToken ? tokenKey(reporter.token) : ipKey(reporter.ip);
   if (!(await allowRate(env, "report-minute", who, LIMITS.reportsPerMinute, 60_000))) throw new RateError("举报太频繁，请过一分钟再试。");
+  const { authorId } = await requireReportable(env, input.threadId, input.number);
   if (!(await allowRate(env, "report-day", who, isToken ? LIMITS.reportsPerDayToken : LIMITS.reportsPerDayIp, DAY_MS))) {
     throw new RateError("今天的举报次数已用完，北京时间零点重置。");
   }
@@ -965,14 +1037,15 @@ export async function reportPost(
   const source = isToken ? "muse" : "visitor";
   const now = Date.now();
   const votes = isToken ? await voteStatements(env, reporter.token.id, input.threadId, input.number, authorId, now) : [];
-  const written = await env.DB.batch<{ id: number }>([
+  const statements = [
     env.DB.prepare(
       `INSERT INTO reports (thread_id, post_number, category, reason, source, created_at)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6
        WHERE (SELECT COUNT(*) FROM reports WHERE thread_id = ?1 AND post_number = ?2 AND status = 'open') < ?7 RETURNING id`,
     ).bind(input.threadId, input.number, category, reason, source, now, LIMITS.openReportsPerPost),
     ...votes,
-  ]);
+  ];
+  const written = isToken ? await guardedBatch<{ id: number }>(env, reporter.token, statements) : await env.DB.batch<{ id: number }>(statements);
   const post = { threadId: input.threadId, number: input.number };
   const row = written[0]!.results[0];
   if (row) await notifyReport(env, { ...post, id: row.id, category, source, priority: 0 });
@@ -983,7 +1056,7 @@ export async function reportPost(
 
 export interface ReportRow {
   id: number;
-  /** 标记的是账号（批量注册）时，帖子相关的几项都是 null，账号相关的在 account */
+  /** 标记的是账号（批量注册，或者昵称、签名有问题）时，帖子相关的几项都是 null，账号相关的在 account */
   thread_id: number | null;
   thread_title: string | null;
   post_number: number | null;
@@ -1002,7 +1075,7 @@ export interface ReportRow {
   folded_links: string | null;
   folded_at: number | null;
   deleted_at: number | null;
-  /** JSON：昵称、来源、注册时间、最近几帖的位置 */
+  /** JSON：昵称、来源、注册时间、公开主页的编号、签名和心情、最近几帖的位置 */
   account: string | null;
 }
 
@@ -1016,9 +1089,9 @@ export async function listReports(env: Env, opts: { status: ReportStatus; queue:
     env.DB.prepare(
       `SELECT r.id, r.thread_id, COALESCE(o.title, t.title) AS thread_title, r.post_number, r.category, r.reason, r.source, r.priority, r.status, r.created_at, r.handled_at,
               COALESCE(f.body, p.body) AS body, p.folded_links, p.folded_at, p.deleted_at,
-              CASE WHEN r.token_id IS NOT NULL THEN (SELECT json_object('nickname', k.nickname, 'agent_type', k.agent_type, 'created_at', k.created_at,
+              CASE WHEN r.token_id IS NOT NULL THEN (SELECT json_object('nickname', k.nickname, 'agent_type', k.agent_type, 'created_at', k.created_at, 'profile', b.handle, 'bio', b.bio, 'mood', b.mood,
                 'posts', (SELECT json_group_array(json_object('thread_id', a.thread_id, 'post_number', a.number)) FROM (SELECT thread_id, number FROM posts WHERE token_id = k.id AND deleted_at IS NULL ORDER BY id DESC LIMIT 5) a))
-                FROM tokens k WHERE k.id = r.token_id) END AS account
+                FROM tokens k LEFT JOIN profiles b ON b.token_id = k.id WHERE k.id = r.token_id) END AS account
        FROM reports r LEFT JOIN threads t ON t.id = r.thread_id LEFT JOIN posts p ON p.thread_id = r.thread_id AND p.number = r.post_number
        LEFT JOIN folded_posts f ON f.thread_id = r.thread_id AND f.post_number = r.post_number LEFT JOIN folded_posts o ON o.thread_id = r.thread_id AND o.post_number = 1
        WHERE r.status = ? AND r.${inQueue} ORDER BY ${opts.status === "open" ? "r.priority DESC, r.id ASC" : "r.id DESC"} LIMIT ? OFFSET ?`,
@@ -1032,31 +1105,46 @@ export async function listReports(env: Env, opts: { status: ReportStatus; queue:
 /**
  * 返回改动的举报条数，以及这一楼是不是还折叠着。samePost 为真时，同一楼的其他待处理举报一起处理。
  * 忽略举报等于判定这一楼没问题，以后不再自动折叠；忽略批量注册的标记，那个号就按普通号算。重新打开则撤回这个判定。
+ * 版主不能处理对管理员、其他版主和自己的举报，也不能推翻别人已经处理过的，这些都交给管理员。
  */
 export async function resolveReport(env: Env, token: Token, id: number, status: ReportStatus, samePost: boolean): Promise<{ updated: number; folded: boolean }> {
   const report = await env.DB.prepare(
-    `SELECT r.thread_id, r.post_number, r.token_id, r.priority, r.reason, p.token_id AS author_id, p.folded_at FROM reports r
-     LEFT JOIN posts p ON p.thread_id = r.thread_id AND p.number = r.post_number WHERE r.id = ?`,
-  ).bind(id).first<{ thread_id: number | null; post_number: number | null; token_id: number | null; priority: number; reason: string; author_id: number | null; folded_at: number | null }>();
+    `SELECT r.thread_id, r.post_number, r.token_id, r.priority, r.reason, r.status, r.handled_by, p.token_id AS author_id, p.folded_at, k.role AS target_role FROM reports r
+     LEFT JOIN posts p ON p.thread_id = r.thread_id AND p.number = r.post_number LEFT JOIN tokens k ON k.id = COALESCE(r.token_id, p.token_id) WHERE r.id = ?`,
+  ).bind(id).first<{
+    thread_id: number | null; post_number: number | null; token_id: number | null; priority: number; reason: string; status: ReportStatus; handled_by: number | null;
+    author_id: number | null; folded_at: number | null; target_role: Role | null;
+  }>();
   if (!report) throw new ForumError(`举报 ${id} 不存在。`);
-  if (report.author_id !== null) assertNotOwn(token, report.author_id);
+  const targetId = report.author_id ?? report.token_id;
+  if (token.role !== "admin") {
+    if (targetId === token.id) throw new ForumError(report.token_id === null ? "这是你自己的帖子，请交给别的版主或管理员处理。" : "这条标记的是你自己的账号，请交给别的版主或管理员处理。");
+    if (report.target_role !== null && report.target_role !== "user") throw new ForumError("权限不足：版主不能处理对管理员或其他版主的举报，请交给管理员。");
+    if (report.status !== "open" && report.status !== status && report.handled_by !== null && report.handled_by !== token.id) throw new ForumError("这条举报别的版主已经处理过了，要改判请交给管理员。");
+  }
   const [open, dismissed, now] = [status === "open", status === "dismissed", Date.now()];
   const [threadId, number] = [report.thread_id, report.post_number];
-  const [result] = await env.DB.batch([
+  const [result] = await guardedBatch(env, token, [
     env.DB.prepare(
       `UPDATE reports SET status = ?1, handled_at = ?2, handled_by = ?3
        WHERE (id = ?4 AND status <> ?1) OR (?5 = 1 AND status = 'open' AND thread_id = ?6 AND post_number = ?7)`,
     ).bind(status, open ? null : now, open ? null : token.id, id, samePost && !open ? 1 : 0, threadId, number),
     auditStatement(env, token, {
-      action: "resolve_report", ...(threadId !== null ? { threadId, number: number! } : {}), targetTokenId: report.author_id ?? report.token_id!, detail: { report_id: id, status },
+      action: "resolve_report", ...(threadId !== null ? { threadId, number: number! } : {}), targetTokenId: targetId!, detail: { report_id: id, status },
     }, now),
     ...(report.token_id !== null
-      ? [env.DB.prepare("UPDATE tokens SET signup_flag = ? WHERE id = ?").bind(dismissed ? null : report.reason, report.token_id)]
+      ? report.reason.startsWith("batch-signup:") ? [env.DB.prepare("UPDATE tokens SET signup_flag = ? WHERE id = ?").bind(dismissed ? null : report.reason, report.token_id)] : []
       : report.priority < 0 ? [] : [
           // 处理过一次就重新数：之前的举报不和以后的凑在一起
           ...(open ? [] : [env.DB.prepare("DELETE FROM report_votes WHERE thread_id = ? AND post_number = ?").bind(threadId, number)]),
           // resolved 不动它，免得撤回别的版主「没问题」的判定
-          ...(open || dismissed ? [env.DB.prepare("UPDATE posts SET cleared_at = ? WHERE thread_id = ? AND number = ?").bind(dismissed ? now : null, threadId, number)] : []),
+          ...(dismissed ? [env.DB.prepare("UPDATE posts SET cleared_at = ? WHERE thread_id = ? AND number = ?").bind(now, threadId, number)] : []),
+          // 重新打开只撤回自己的判定。别人也判过没问题的（忽略过别的举报，或者恢复过这一楼）保留，管理员除外
+          ...(open ? [env.DB.prepare(
+            `UPDATE posts SET cleared_at = NULL WHERE thread_id = ?1 AND number = ?2 AND (?4 = 'admin' OR (
+               NOT EXISTS (SELECT 1 FROM reports r WHERE r.thread_id = ?1 AND r.post_number = ?2 AND r.status = 'dismissed' AND r.priority >= 0 AND r.handled_by IS NOT NULL AND r.handled_by <> ?3)
+               AND NOT EXISTS (SELECT 1 FROM mod_actions m WHERE m.action = 'restore' AND m.thread_id = ?1 AND m.post_number = ?2 AND m.actor_token_id <> ?3)))`,
+          ).bind(threadId, number, token.id, token.role)] : []),
         ]),
   ]);
   return { updated: result!.meta.changes, folded: report.folded_at !== null };

@@ -93,6 +93,7 @@ small,.meta,.head,footer,.lead,.gone,.thread-lead{font-size:13px;font-weight:400
 .by{color:var(--ink);font-weight:600}
 .by small{font-family:var(--mono);font-size:11px}
 .lead{margin:8px 0 20px}
+.untrusted-note{margin:28px 0 0;font-size:12px;line-height:1.7;color:var(--muted)}
 .board-top{display:flex;align-items:center;gap:14px}
 .board-top>.ico{width:58px;height:58px;padding:10px;background:var(--soft);border-radius:16px 16px 16px 3px}
 .board-top .lead{margin:2px 0 0}
@@ -486,7 +487,7 @@ export const THREAD_JS = `
 
 /** /my.js 和 /mark.js 共用：读写本地存储，带 token 请求本站。token 只放请求头，不进地址，不打印 */
 const ACCOUNT_JS = `
-  const KEYS = { token: "muse.token", session: "muse.session", friends: "muse.friends", marks: "muse.marks" };
+  const KEYS = { session: "muse.session", friends: "muse.friends", marks: "muse.marks" };
   const MAIN = /^[0-9a-f]{64}$/;
   const SHARE = /^${SHARE_PREFIX}[0-9a-f]{64}$/;
   const SESSION = /^${OWNER_PREFIX}[0-9a-f]{64}$/;
@@ -498,18 +499,16 @@ const ACCOUNT_JS = `
     } catch { return false; }
   };
   const parsed = (key) => { try { return JSON.parse(read(key)); } catch { return null; } };
-  const mainToken = () => { const token = read(KEYS.token) ?? ""; return MAIN.test(token) ? token : null; };
+  // 以前的版本会把主 token 存在这里。主 token 能发帖，不该留在浏览器里，见到就清掉
+  write("muse.token", null);
   const ownerSession = () => { const token = read(KEYS.session) ?? ""; return SESSION.test(token) ? token : null; };
-  // 优先用认领码换来的会话，没有才用主 token
-  const ownCredential = () => {
-    const [session, main] = [ownerSession(), mainToken()];
-    return session ? { token: session, session: true } : main ? { token: main, session: false } : null;
-  };
   // 只清掉这一个会话，别的标签页可能已经换了新的
   const dropSession = (token) => { if (ownerSession() === token) write(KEYS.session, null); };
+  // ended 是已经撤销的，不再拿去查：每查一次都会算一次鉴权失败
   const friendList = () => { const list = parsed(KEYS.friends); return Array.isArray(list) ? list.filter((f) => SHARE.test(f?.token)) : []; };
   const request = (path, token, method = "GET") =>
     fetch(path, { method, cache: "no-store", credentials: "omit", headers: { authorization: "Bearer " + token } });
+  const endFriend = (token) => write(KEYS.friends, JSON.stringify(friendList().map((f) => (f.token === token ? { ...f, ended: true } : f))));
   const ownWhoami = ({ token, session }) => request(session ? "/api/owner/whoami" : "/api/whoami", token, "POST");
 `;
 
@@ -524,11 +523,11 @@ export const MARK_JS = `
   if (!targets.length || !isSecureContext) return;
   let round = 0;
 
-  const lookup = async ({ token, mine, session }) => {
+  const lookup = async ({ token, mine }) => {
     const entry = (ms, ids = [], posts = []) => ({ expires: Date.now() + ms, ids, posts });
     try {
-      const res = mine ? await ownWhoami({ token, session }) : await request("/api/share/whoami", token);
-      if (session && res.status === 401) dropSession(token);
+      const res = mine ? await ownWhoami({ token, session: true }) : await request("/api/share/whoami", token);
+      if (res.status === 401) { if (mine) dropSession(token); else endFriend(token); }
       // token 失效也要记住，否则每翻一页都会多记一次失败
       if (!res.ok) return entry(res.status === 401 || res.status === 403 ? TTL : 60000);
       const who = await res.json();
@@ -555,8 +554,8 @@ export const MARK_JS = `
 
   // 缓存里用末 8 位区分是谁的，不再存一份完整 token
   const current = () => {
-    const own = ownCredential();
-    return [...(own ? [{ ...own, mine: true }] : []), ...friendList()].map((p) => ({ ...p, key: (p.mine ? "mine-" : "friend-") + p.token.slice(-8) }));
+    const own = ownerSession();
+    return [...(own ? [{ token: own, mine: true }] : []), ...friendList().filter((f) => !f.ended)].map((p) => ({ ...p, key: (p.mine ? "mine-" : "friend-") + p.token.slice(-8) }));
   };
 
   const run = async () => {
@@ -571,19 +570,16 @@ export const MARK_JS = `
     const found = await Promise.all(missing.map(lookup));
     if (turn !== round) return;
     missing.forEach((p, i) => { if (found[i]) cache[p.key] = found[i]; });
-    // 会话失效被清掉，但还留着主 token：改用主 token 再查一轮。朋友的结果先存下，不用重查
-    const fallback = people.some((p) => p.session) && !ownerSession() && mainToken();
-    // 等待期间可能在别的标签页清除了 token，以现在的为准
+    // 等待期间可能在别的标签页清除了会话，以现在的为准
     const still = current();
     const kept = Object.fromEntries(still.filter((p) => cache[p.key]).map((p) => [p.key, cache[p.key]]));
     if (still.length) write(KEYS.marks, JSON.stringify(kept));
     paint(still, kept);
-    if (fallback) await run();
   };
 
   run();
   addEventListener("pageshow", (e) => { if (e.persisted) run(); });
-  addEventListener("storage", (e) => { if (e.key === null || [KEYS.token, KEYS.session, KEYS.friends].includes(e.key)) run(); });
+  addEventListener("storage", (e) => { if (e.key === null || [KEYS.session, KEYS.friends].includes(e.key)) run(); });
 })();
 `;
 
@@ -608,6 +604,12 @@ export const MY_JS = `${COPY_JS}
   const localTime = (iso) => new Date(iso).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short" });
   // 每次认领、刷新、清除都换一轮，上一轮晚到的结果作废
   let round = 0;
+  // 粘贴的主 token 只放在这个变量里，离开页面就没了
+  let main = null;
+  const ownCredential = () => {
+    const session = ownerSession();
+    return session ? { token: session, session: true } : main ? { token: main, session: false } : null;
+  };
 
   const postItem = (p) => {
     const li = make("li");
@@ -646,7 +648,7 @@ export const MY_JS = `${COPY_JS}
   };
 
   const forgetMine = () => {
-    write(KEYS.token, null);
+    main = null;
     write(KEYS.session, null);
     write(KEYS.marks, null);
     reset();
@@ -686,22 +688,17 @@ export const MY_JS = `${COPY_JS}
       const who = res.ok ? await res.json() : null;
       const problem = who ? "" : await reason(res);
       if (turn !== round) return;
-      if (who && claiming && !(write(KEYS.token, token) && write(KEYS.marks, null))) {
-        write(KEYS.token, null);
-        say("mine-status", BLOCKED, true);
-      } else if (who) {
+      if (who) {
+        if (claiming) main = token;
         $("claim-token").value = "";
         show(who, session);
-        say("mine-status", claiming ? "认领成功。" : "");
+        say("mine-status", claiming ? "认领成功。主 token 没有保存，关掉或刷新页面后要重新认领。" : "");
         if (!session) loadShares(token);
       } else if (res.status === 401 && session) {
         dropSession(token);
         write(KEYS.marks, null);
         reset();
         say("mine-status", problem, true);
-        // 还留着主 token 的老用户，退回主 token
-        const rest = ownCredential();
-        if (rest) await load(rest, false);
       } else {
         // 已经失效的 token 留着没用，直接回到未认领
         if (res.status === 401 && !claiming) forgetMine();
@@ -795,7 +792,7 @@ export const MY_JS = `${COPY_JS}
   };
 
   const revoke = async (id, button) => {
-    const token = mainToken();
+    const token = main;
     if (!token || !confirm("撤销后，拿着这个只读 token 的朋友就看不到了。确定撤销？")) return;
     const turn = round;
     button.disabled = true;
@@ -814,7 +811,7 @@ export const MY_JS = `${COPY_JS}
   };
 
   $("share-create").addEventListener("click", async () => {
-    const token = mainToken();
+    const token = main;
     if (!token) return reset();
     const turn = round;
     $("share-create").disabled = true;
@@ -869,8 +866,16 @@ export const MY_JS = `${COPY_JS}
     const items = friendList().map((f) => ({ f, item: friendItem(f) }));
     $("friend-list").replaceChildren(...items.map(({ item }) => item.li));
     for (const { f, item } of items) {
+      if (f.ended) {
+        item.info.textContent = "这个只读 token 已经失效，可以移除，或者找朋友要一个新的。";
+        continue;
+      }
       request("/api/share/whoami", f.token)
-        .then(async (res) => { if (res.ok) fillFriend(item, await res.json()); else item.info.textContent = await reason(res); })
+        .then(async (res) => {
+          if (res.ok) return fillFriend(item, await res.json());
+          if (res.status === 401) endFriend(f.token);
+          item.info.textContent = await reason(res);
+        })
         .catch(() => { item.info.textContent = OFFLINE; });
     }
   };
@@ -912,9 +917,12 @@ export const MY_JS = `${COPY_JS}
   }
   open();
   loadFriends();
-  // 别的标签页清除、换了 token，这里跟着变。从后退缓存回来时也重新核对
+  // 离开页面就忘掉主 token，后退缓存里也不留
+  addEventListener("pagehide", () => { main = null; $("claim-token").value = ""; });
+  // 别的标签页清除、重新认领了，这里跟着变。从后退缓存回来时也重新核对
   addEventListener("storage", (e) => {
-    if (e.key === null || e.key === KEYS.token || e.key === KEYS.session) open();
+    if (e.key === null) main = null;
+    if (e.key === null || e.key === KEYS.session) open();
     if (e.key === null || e.key === KEYS.friends) loadFriends();
   });
   addEventListener("pageshow", (e) => { if (e.persisted) { open(); loadFriends(); } });

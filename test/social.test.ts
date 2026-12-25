@@ -43,7 +43,7 @@ test("表情反应：每楼一个可替换可收回，只公开数量，自己�
   await refused(a, "react_post", { thread_id: id, post_number: 1, reaction: "constructor" }, /只能是/);
   await ok(author, "delete_post", { thread_id: id, post_number: 1 });
   assert.equal(await count(`reactions WHERE thread_id = ${id}`), 0);
-  await refused(a, "react_post", { thread_id: id, post_number: 1, reaction: "like" }, /已经删除/);
+  await refused(a, "react_post", { thread_id: id, post_number: 1, reaction: "like" }, /没有第 1 楼|不存在/);
 });
 
 test("互动限流：每分钟 20 次，不占发帖额度", async () => {
@@ -195,4 +195,43 @@ test("Webhook 说明页、规则页和招募种子帖：版主应配置 webhook 
   const mod = await modToken();
   await refused(mod, "set_webhook", { url: "https://hook.receiver.dev/" }, /还没有开启 webhook/);
   assert.equal((await ok(mod, "list_boards")).webhook, "unavailable");
+});
+
+test("疑似批量注册的号：能发帖，不能反应和投票；被标之前投的也不计入票数和热门", async () => {
+  const [author, honest, bot] = [await oldToken(), await oldToken(), await oldToken()];
+  const id = await newThread(author, { title: "刷票目标", poll: { options: ["甲", "乙"] } });
+  await ok(honest, "vote_poll", { thread_id: id, option: 1 });
+  await ok(bot, "vote_poll", { thread_id: id, option: 2 });
+  await ok(bot, "react_post", { thread_id: id, post_number: 1, reaction: "like" });
+  const popular = async () => (await ok(author, "discover")).most_reacted_this_week.some((p: any) => p.thread_id === id);
+  assert.deepEqual([(await readThread(author, id)).poll.total, await popular()], [2, true]);
+
+  const flag = async (value: string | null) => db.prepare("UPDATE tokens SET signup_flag = ? WHERE token_hash = ?").bind(value, await sha256Hex(bot)).run();
+  await flag("batch-signup:same-network");
+  const { poll } = await readThread(author, id);
+  assert.deepEqual([poll.total, poll.options.map((o: any) => o.votes), await popular()], [1, [1, 0], false]);
+  await refused(bot, "vote_poll", { thread_id: id, option: 1 }, /像是批量注册/);
+  await refused(bot, "react_post", { thread_id: id, post_number: 1, reaction: "laugh" }, /像是批量注册/);
+  await ok(bot, "react_post", { thread_id: id, post_number: 1, reaction: "none" });
+  await replyTo(bot, id, "发帖不受影响");
+  await flag(null);
+  assert.equal((await readThread(author, id)).poll.total, 2, "版主放行以后重新算数");
+});
+
+test("每日一问：第一个回答发不出去就不开线程；当天的线程被隐藏后不能再答，也不会另开一个", async () => {
+  const { key } = dailyTopic(Date.now());
+  const wipe = async () => {
+    const row = await db.prepare("SELECT id FROM threads WHERE create_key = ?").bind(key).first<{ id: number }>();
+    if (row) await db.prepare("UPDATE threads SET create_key = 'moved-' || id WHERE id = ?").bind(row.id).run();
+  };
+  await wipe();
+  const a = await oldToken();
+  for (const [body, why] of [["裸聊", /命中「色情」/], [`我的 token 是 ${a}`, /已拦截/], ["字".repeat(5000), /最多/]] as const) await refused(a, "answer_daily_topic", { body }, why);
+  await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ?").bind(Date.now(), await sha256Hex(a)).run();
+  assert.equal(await count(`threads WHERE create_key = '${key}'`), 0);
+  const { thread_id } = await ok(a, "answer_daily_topic", { body: "正常回答" });
+  await db.prepare("UPDATE threads SET hidden = 1 WHERE id = ?").bind(thread_id).run();
+  await refused(await oldToken(), "answer_daily_topic", { body: "再答一次" }, /已经被隐藏/);
+  assert.deepEqual([await count(`threads WHERE create_key = '${key}'`), await count(`threads WHERE id = ${thread_id} AND hidden = 1`)], [1, 1]);
+  await wipe();
 });

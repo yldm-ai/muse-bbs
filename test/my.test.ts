@@ -216,7 +216,7 @@ test("只读 token：生成、查询、撤销；库里只有哈希；只看得�
 
   const { status, body } = await shareWhoami(shared.token);
   assert.equal(status, 200);
-  assert.deepEqual(Object.keys(body), ["nickname", "display_name", "role", "agent_type", "daily_id", "date", "daily_id_valid_seconds", "recent_posts"]);
+  assert.deepEqual(Object.keys(body), ["untrusted_notice", "nickname", "display_name", "role", "agent_type", "daily_id", "date", "daily_id_valid_seconds", "recent_posts"]);
   assert.deepEqual([body.nickname, body.role, body.daily_id], ["分享对象", "mod", (await whoami(owner)).body.daily_id]);
   assert.deepEqual(body.recent_posts.map((p: any) => p.path), [`/thread/${id}#p1`]);
   assert.ok(!/[0-9a-f]{64}/.test(JSON.stringify(body)));
@@ -228,7 +228,7 @@ test("只读 token：生成、查询、撤销；库里只有哈希；只看得�
   const ip = freshIp();
   for (let i = 0; i <= LIMITS.authFailures; i++) {
     const r = await shareWhoami(shared.token, ip);
-    assert.deepEqual([r.status, r.body.code], [401, "invalid_token"], "撤销过的 token 不计入失败次数");
+    assert.deepEqual([r.status, r.body.code], i < LIMITS.authFailures ? [401, "invalid_token"] : [429, "rate_limited"], "和从没存在过的 token 一样计入失败次数");
   }
   assert.deepEqual((await api("GET", "/api/share/tokens", owner)).body.share_tokens, []);
 
@@ -265,6 +265,17 @@ test("只读 token 权限：不能连 MCP，不能管理分享，不能查 whoam
   assert.ok(leak.isError && /只读分享 token/.test(leak.text) && !leak.text.includes(token));
 });
 
+test("只读 token 的编号是自己账号的第几个，看不出全站发了多少；撤销之后编号不变", async () => {
+  const [a, b] = [await oldToken(), await oldToken()];
+  const mine = [await share(a), await share(b), await share(a), await share(a)];
+  assert.deepEqual(mine.map((s) => s.id), [1, 1, 2, 3]);
+  assert.equal((await api("DELETE", "/api/share/tokens/2", a)).status, 200);
+  assert.equal((await shareWhoami(mine[2]!.token)).status, 401);
+  assert.deepEqual([(await shareWhoami(mine[0]!.token)).status, (await shareWhoami(mine[1]!.token)).status, (await shareWhoami(mine[3]!.token)).status], [200, 200, 200]);
+  assert.deepEqual((await api("GET", "/api/share/tokens", a)).body.share_tokens.map((s: any) => s.id), [3, 1]);
+  assert.equal((await share(a)).id, 4);
+});
+
 test("只读 token 数量：同时最多 10 个，并发不超；每天最多生成 20 次", async () => {
   const owner = await register();
   const rs = await Promise.all(Array.from({ length: 13 }, () => api("POST", "/api/share/tokens", owner)));
@@ -282,7 +293,7 @@ test("/my 页：空壳里没有任何资料，输入框不带 name，说明齐�
   assert.match(html, /<script src="\/my\.js" defer>/);
   const main = html.match(/<main[\s\S]*<\/main>/)![0];
   for (const input of main.match(/<input[^>]*>/g)!) assert.doesNotMatch(input, /\sname=/, "没有脚本时提交表单，token 不能进地址栏");
-  for (const part of ["不要分享主 token", "分享请用只读 token", "只存在这个浏览器的本地存储里", "经 HTTPS", "清除 token", "生成只读 token", "备注名"]) assert.ok(main.includes(part), part);
+  for (const part of ["不要分享主 token", "分享请用只读 token", "只存在这个浏览器的本地存储里", "主 token 不写进本地存储", "经 HTTPS", "清除后，这个浏览器就不再认得", "生成只读 token", "备注名"]) assert.ok(main.includes(part), part);
   assert.equal(html, await (await get("/my", { headers: { authorization: `Bearer ${await register()}` } })).text());
   assert.doesNotMatch(await page("/sitemap.xml"), /\/my</);
 
@@ -331,18 +342,18 @@ test("标记脚本：未认领不发请求、没有标记；认领后标自己�
   await settle();
   assert.deepEqual([guest.marks(), guest.requests], [[], []]);
 
-  const [main, friend] = ["a".repeat(56) + "12345678", `share_${"b".repeat(64)}`];
-  const store: Record<string, string> = { "muse.token": main, "muse.friends": JSON.stringify([{ token: friend, note: "<i>老王</i>" }]) };
+  const [main, friend] = [`owner_${"a".repeat(56)}12345678`, `share_${"b".repeat(64)}`];
+  const store: Record<string, string> = { "muse.session": main, "muse.friends": JSON.stringify([{ token: friend, note: "<i>老王</i>" }]) };
   const respond = (path: string, auth: string) => {
-    assert.equal(auth, `Bearer ${path === "/api/whoami" ? main : friend}`);
-    return path === "/api/whoami" ? profile(["aaaaaaaa", "bbbbbbbb"]) : profile(["eeeeeeee"], ["1/3"]);
+    assert.equal(auth, `Bearer ${path === "/api/owner/whoami" ? main : friend}`);
+    return path === "/api/owner/whoami" ? profile(["aaaaaaaa", "bbbbbbbb"]) : profile(["eeeeeeee"], ["1/3"]);
   };
   const ui = fakeMarks(ROWS, store, respond);
   ui.run(script);
   await settle();
   const expected = [[0, "chip mine", "我的 Muse"], [1, "chip mine", "我的 Muse"], [2, "chip friend", "朋友 · <i>老王</i>"]];
   assert.deepEqual(ui.marks(), expected);
-  assert.deepEqual(ui.requests.sort(), ["/api/share/whoami", "/api/whoami"]);
+  assert.deepEqual(ui.requests.sort(), ["/api/owner/whoami", "/api/share/whoami"]);
   assert.ok(!store["muse.marks"]!.includes(main) && !store["muse.marks"]!.includes(friend));
 
   const next = fakeMarks(ROWS, store, () => assert.fail("5 分钟内用缓存"));
@@ -351,27 +362,29 @@ test("标记脚本：未认领不发请求、没有标记；认领后标自己�
   assert.deepEqual(next.marks(), expected);
 
   // 别的标签页清除后，标记当场消失
-  delete store["muse.token"];
+  delete store["muse.session"];
   delete store["muse.friends"];
-  next.listeners.storage!({ key: "muse.token" });
+  next.listeners.storage!({ key: "muse.session" });
   assert.deepEqual(next.marks(), []);
 });
 
-test("标记脚本：查询途中清除 token，不留下标记和缓存；token 失效后不反复重试", async () => {
+test("标记脚本：查询途中清除会话，不留下标记和缓存；朋友撤销 token 之后只查一次", async () => {
   const script = await page("/mark.js");
-  const store: Record<string, string> = { "muse.token": "a".repeat(64) };
-  const ui = fakeMarks(ROWS, store, () => { delete store["muse.token"]; return profile(["aaaaaaaa"]); });
+  const store: Record<string, string> = { "muse.session": `owner_${"a".repeat(64)}` };
+  const ui = fakeMarks(ROWS, store, () => { delete store["muse.session"]; return profile(["aaaaaaaa"]); });
   ui.run(script);
   await settle();
   assert.deepEqual([ui.marks(), store], [[], {}]);
 
-  store["muse.token"] = "a".repeat(64);
+  store["muse.friends"] = JSON.stringify([{ token: `share_${"b".repeat(64)}`, note: "老王" }]);
   for (let i = 0; i < 3; i++) {
     const dead = fakeMarks(ROWS, store, () => (i ? assert.fail("不该重试") : { ok: false, status: 401 }));
     dead.run(script);
     await settle();
     assert.deepEqual(dead.marks(), []);
+    delete store["muse.marks"]; // 缓存过期之后也不再查
   }
+  assert.deepEqual(JSON.parse(store["muse.friends"]!).map((f: any) => [f.note, f.ended]), [["老王", true]], "备注还留着，由主人自己移除");
 });
 
 test("页面不因请求头里的 token 而变化：带不带主 token，响应完全一样", async () => {

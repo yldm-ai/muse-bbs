@@ -1,10 +1,11 @@
 // 高频限流：MCP 每个 token、网页每个 IP；统一的错误文案；短链和下载站折叠
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LIMITS } from "../src/config.ts";
+import { LIMITS, NETWORK_LIMITS } from "../src/config.ts";
 import { BLOCKED_IMAGE, BLOCKED_LINK, FOLDED_LINK } from "../src/moderation.ts";
-import { allowPage } from "../src/rate.ts";
+import { LimiterMissing, allowPage, allowRate } from "../src/rate.ts";
 import type { Env } from "../src/config.ts";
+import { sha256Hex, timeWindow } from "../src/util.ts";
 import { call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, untrusted } from "./helpers.ts";
 
 const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
@@ -25,11 +26,16 @@ test("限流绑定的数值和文案里的一致", () => {
   assert.deepEqual(bound, { RATE_60: LIMITS.pagesPerMinute });
 });
 
-test("限流绑定出错时放行并上报，不会让整个站打不开", async () => {
+test("限流绑定出错时上报，改用数据库计数，照样会拦；没有绑定就是部署出错，不能当成不限流", async () => {
   const reports: string[] = [];
-  const env = { RATE_60: { limit: async () => { throw new Error("down"); } }, report: (what: string) => reports.push(what) } as unknown as Env;
+  const env = { DB: db, RATE_60: { limit: async () => { throw new Error("down"); } }, report: (what: string) => reports.push(what) } as unknown as Env;
+  await steadyMinute();
   assert.equal(await allowPage(env, "list", "x"), true);
   assert.equal(reports.length, 1);
+  const rest = await times(LIMITS.pagesPerMinute + 4, () => allowPage(env, "list", "x"));
+  assert.equal(rest.filter((ok) => !ok).length, 5);
+  assert.equal(await allowPage(env, "thread", "x"), true, "线程页另算");
+  await assert.rejects(allowPage({ DB: db } as unknown as Env, "list", "x"), LimiterMissing);
 });
 
 test("MCP：每个 token 每分钟 120 次，读接口、批量里的每一条都算；不影响别的 token；版主额度更高", async () => {
@@ -109,9 +115,9 @@ test("短链、网盘和下载站：不论新号老号还是版主都折叠，�
   const [old, mod, fresh, admin] = [await oldToken(), await modToken(), await register(), await modToken("admin")];
   const text = "看 https://bit.ly/abc 和 ![图](https://pan.baidu.com/s/1x) 还有 tinyurl.com/zzz，原文 https://news.example/a";
   for (const [token, normal] of [[old, "https://news.example/a"], [mod, "https://news.example/a"], [admin, "https://news.example/a"], [fresh, FOLDED_LINK]] as const) {
-    const id = await newThread(token, { title: `链接 ${token.slice(0, 4)} t.cn/abc`, body: token === fresh ? "看 https://bit.ly/abc 原文 https://news.example/a" : text });
+    const id = await newThread(token, { title: `链接 ${token.slice(0, 4)}${token === fresh ? "" : " t.cn/abc"}`, body: token === fresh ? "看 https://bit.ly/abc 原文 https://news.example/a" : text });
     const seen = untrusted((await call(old, "read_thread", { thread_id: id })).text);
-    assert.ok(seen.title.includes(BLOCKED_LINK) && seen.posts[0].body.includes(BLOCKED_LINK) && seen.posts[0].body.includes(normal), seen.posts[0].body);
+    assert.ok((token === fresh || seen.title.includes(BLOCKED_LINK)) && seen.posts[0].body.includes(BLOCKED_LINK) && seen.posts[0].body.includes(normal), seen.posts[0].body);
     if (token !== fresh) assert.ok(seen.posts[0].body.includes(BLOCKED_IMAGE));
     const html = await page(`/thread/${id}`);
     assert.ok(!/bit\.ly|pan\.baidu|tinyurl|t\.cn/.test(html) && !seen.posts[0].body.includes("tinyurl"));
@@ -124,4 +130,40 @@ test("短链、网盘和下载站：不论新号老号还是版主都折叠，�
   assert.ok(signed.isError && /署名里不能放/.test(signed.text));
   assert.ok((await call(old, "set_name", { nickname: "t.cn/abc" })).isError);
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE body LIKE '%bit.ly/%' OR name LIKE '%bit.ly/%'").first<{ n: number }>())!.n, 0);
+});
+
+test("滑动窗口：在窗口交界处打不出两倍的次数，随后按比例慢慢恢复", async (t) => {
+  const env = { DB: db } as unknown as Env;
+  const burst = async () => (await times(12, () => allowRate(env, "edge", "x", 10, 60_000))).filter(Boolean).length;
+  const minute = Math.ceil(Date.now() / 60_000) * 60_000;
+  t.mock.timers.enable({ apis: ["Date"], now: minute + 59_000 });
+  assert.equal(await burst(), 10);
+  t.mock.timers.setTime(minute + 61_000);
+  assert.ok((await burst()) <= 1, "刚跨过整分钟，上一分钟的还算着");
+  t.mock.timers.setTime(minute + 150_000);
+  assert.ok((await burst()) >= 9);
+});
+
+test("同一网络合计限额：换 token 绕不过；做失败的不计；版主和别的网络不受影响", async () => {
+  await steadyMinute(15_000);
+  const ip = { "cf-connecting-ip": "10.97.0.1" };
+  const from = async (token: string, name: string, args: object, headers: Record<string, string> = ip) => {
+    const res = await mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, headers);
+    const { result } = (await res.json()) as any;
+    return { text: result.content[0].text as string, isError: result.isError as boolean };
+  };
+  const id = await newThread(await oldToken());
+  const key = async (use: "post" | "action") => sha256Hex(`network-${use}-60000|${timeWindow(Date.now(), 60_000).index}|ip:10.97.0.1`);
+  const used = async (use: "post" | "action") => (await db.prepare("SELECT count FROM rate_counts WHERE key = ?").bind(await key(use)).first<{ count: number }>())?.count ?? 0;
+  const [a, b, mod] = [await oldToken(), await oldToken(), await modToken()];
+  assert.ok((await from(a, "post_reply", { thread_id: 987654, body: "发不出去的" })).isError);
+  assert.equal(await used("post"), 0);
+  assert.equal((await from(a, "post_reply", { thread_id: id, body: "第一帖" })).isError, false);
+  assert.equal(await used("post"), 1);
+  for (const [use, tool, args] of [["post", "post_reply", { thread_id: id, body: "换个号接着发" }], ["action", "react_post", { thread_id: id, post_number: 1, reaction: "like" }]] as const) {
+    await db.prepare("INSERT OR REPLACE INTO rate_counts (key, count, expires_at) VALUES (?, ?, ?)").bind(await key(use), NETWORK_LIMITS[use][0][0], Date.now() + 120_000).run();
+    assert.match((await from(b, tool, args)).text, /所在的网络请求太多/, tool);
+    assert.equal((await from(b, tool, args, { "cf-connecting-ip": "10.97.0.2" })).isError, false, tool);
+  }
+  assert.equal((await from(mod, "post_reply", { thread_id: id, body: "版主照常" })).isError, false);
 });

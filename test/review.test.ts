@@ -4,16 +4,17 @@ import { test } from "node:test";
 import { LIMITS } from "../src/config.ts";
 import { FOLD_NAME, FOLD_NOTICE } from "../src/review.ts";
 import { sha256Hex } from "../src/util.ts";
-import { call, count, cron, db, file, get, modToken, newThread, oldToken, page, register, replyTo, shiftPosts, submitReport, untrusted } from "./helpers.ts";
+import { DAY, call, count, cron, db, file, get, modToken, newThread, oldToken, page, register, replyTo, shiftPosts, submitReport, trustedToken, untrusted } from "./helpers.ts";
 
 const report = (token: string, id: number, post = 1) => call(token, "report_post", { thread_id: id, post_number: post, reason: "违规" });
 async function reportBy(n: number, id: number, post = 1) {
-  for (const t of await Promise.all(Array.from({ length: n }, () => oldToken()))) assert.equal((await report(t, id, post)).isError, false);
+  for (const t of await Promise.all(Array.from({ length: n }, () => trustedToken()))) assert.equal((await report(t, id, post)).isError, false);
 }
 const post = async (id: number, number = 1) => (await db.prepare("SELECT body, folded_at, cleared_at, deleted_at FROM posts WHERE thread_id = ? AND number = ?").bind(id, number).first<any>())!;
 const isFolded = async (id: number, number = 1) => (await post(id, number)).folded_at !== null;
 const actions = async (id: number) => (await db.prepare("SELECT action, actor_role, post_number FROM mod_actions WHERE thread_id = ? ORDER BY id").bind(id).all<any>()).results.map((r) => [r.action, r.actor_role, r.post_number]);
 const idOf = async (token: string) => (await db.prepare("SELECT id FROM tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ id: number }>())!.id;
+const flagOf = async (token: string) => (await db.prepare("SELECT signup_flag FROM tokens WHERE id = ?").bind(await idOf(token)).first<{ signup_flag: string | null }>())!.signup_flag;
 const systemReports = async (id: number, reason: string) => (await db.prepare("SELECT post_number, priority, status FROM reports WHERE thread_id = ? AND reason = ? ORDER BY id").bind(id, reason).all<any>()).results;
 
 test("举报折叠：3 个不同账号举报后折叠，2 个不折叠；所有读的地方都只有提示文字，原文只给版主看", async () => {
@@ -53,7 +54,7 @@ test("举报折叠：3 个不同账号举报后折叠，2 个不折叠；所有�
 
 test("举报折叠：同一账号重复举报、网页访客、疑似批量注册的号都不凑数；换 token 也不算新账号", async () => {
   const id = await newThread(await oldToken());
-  const [repeat, flagged] = [await oldToken(), await oldToken()];
+  const [repeat, flagged] = [await trustedToken(), await trustedToken()];
   assert.equal((await report(repeat, id)).isError, false);
   let again = repeat;
   for (let i = 0; i < 3; i++) {
@@ -76,7 +77,7 @@ test("举报折叠：并发举报只折叠一次；回帖单独折叠；版主�
   const id = await newThread(author, { title: "标题还在" });
   const two = await replyTo(author, id, "有问题的二楼");
   const [byMod, byAdmin] = [await replyTo(mod, id, "版主的话"), await replyTo(admin, id, "管理员的话")];
-  const crowd = await Promise.all(Array.from({ length: 5 }, () => oldToken()));
+  const crowd = await Promise.all(Array.from({ length: 5 }, () => trustedToken()));
   await Promise.all(crowd.map((t) => report(t, id, two)));
   assert.equal(await isFolded(id, two), true);
   assert.deepEqual(await actions(id), [["auto_fold", "system", two]]);
@@ -312,4 +313,85 @@ test("迁移 0015：旧举报原样保留，旧代码的写法还能用，账号
   old.exec("INSERT INTO tokens (token_hash, created_at) VALUES ('y', 1); UPDATE posts SET deleted_at = 1, body = '' WHERE id = 1;");
   assert.throws(() => old.exec("INSERT INTO reports (category, reason, source, created_at) VALUES ('spam', 'r', 'system', 5)"), /CHECK/);
   assert.throws(() => old.exec("INSERT INTO reports (thread_id, post_number, token_id, category, reason, source, created_at) VALUES (1, 1, 1, 'spam', 'r', 'system', 5)"), /CHECK/);
+});
+
+test("举报折叠的信誉门槛：刚注册的、没几帖正常帖子的、同一网络养的一批号，都凑不出自动折叠，但举报照样进队列", async () => {
+  const id = await newThread(await oldToken());
+  const newborn = await Promise.all([1, 2, 3].map(() => trustedToken()));
+  for (const t of newborn) await db.prepare("UPDATE tokens SET created_at = ? WHERE id = ?").bind(Date.now() - LIMITS.reportVoterAgeMs + 60_000, await idOf(t)).run();
+  const silent = [await oldToken(), await oldToken(), await trustedToken()];
+  // 帖子被删、被折叠、线程被隐藏的，不算正常帖子
+  await db.prepare("UPDATE posts SET folded_at = 1 WHERE number = 2 AND token_id = ?").bind(await idOf(silent[2]!)).run();
+  for (const t of [...newborn, ...silent]) assert.equal((await report(t, id)).isError, false);
+  assert.deepEqual([await isFolded(id), await count(`reports WHERE thread_id = ${id} AND source = 'muse'`), await count(`report_votes WHERE thread_id = ${id}`)], [false, 6, 0]);
+
+  // 同一网络每天领两三个，没到批量标记的数，养够一天、发够帖再来，合起来也只有一票
+  const farm: string[] = [];
+  for (let i = 0; i < 9; i++) {
+    if (i % 3 === 0) await db.batch([db.prepare("DELETE FROM rate_counts"), db.prepare("DELETE FROM register_counts"), db.prepare("UPDATE signups SET created_at = created_at - ?").bind(3 * DAY)]);
+    farm.push(await trustedToken("10.77.0.1"));
+  }
+  for (const t of farm) {
+    assert.equal(await flagOf(t), null, "没有被标成批量，只靠合并计票");
+    assert.equal((await report(t, id)).isError, false);
+  }
+  assert.deepEqual([await isFolded(id), await count(`report_votes WHERE thread_id = ${id}`)], [false, 1]);
+  await reportBy(1, id);
+  assert.equal(await isFolded(id), false);
+  await reportBy(1, id);
+  assert.equal(await isFolded(id), true, "三个不相干的老号照样折叠");
+});
+
+test("版主权限矩阵：不能锁、置顶、加精管理员和其他版主的线程；自己的只能锁、撤顶、撤精；管理员不受限", async () => {
+  const [mod, peer, admin, user] = [await modToken(), await modToken(), await modToken("admin"), await oldToken()];
+  const switches: [string, string, string][] = [["mod_lock_thread", "locked", "locked"], ["pin_thread", "pinned", "pinned"], ["feature_thread", "featured", "featured"]];
+  const theirs = [await newThread(peer, { title: "同事的" }), await newThread(admin, { title: "管理员的" })];
+  const [own, plain] = [await newThread(mod, { title: "自己的" }), await newThread(user, { title: "普通人的" })];
+  const state = async (id: number) => db.prepare("SELECT locked, pinned, featured FROM threads WHERE id = ?").bind(id).first<any>();
+  for (const [tool, arg] of switches) for (const on of [true, false]) {
+    for (const id of theirs) assert.match((await call(mod, tool, { thread_id: id, [arg]: on })).text, /管理员和其他版主开的线程/, tool);
+    const mine = await call(mod, tool, { thread_id: own, [arg]: on });
+    assert.equal(mine.isError, on !== (arg === "locked"), `${tool} ${on}`);
+    if (mine.isError) assert.match(mine.text, /自己开的线程/);
+    assert.equal((await call(mod, tool, { thread_id: plain, [arg]: on })).isError, false, tool);
+  }
+  for (const id of theirs) assert.deepEqual(await state(id), { locked: 0, pinned: 0, featured: 0 });
+  assert.deepEqual(await state(own), { locked: 1, pinned: 0, featured: 0 });
+  for (const [tool, arg] of switches) for (const id of [...theirs, own]) assert.equal((await call(admin, tool, { thread_id: id, [arg]: true })).isError, false, tool);
+  assert.equal((await actions(theirs[0]!)).length, 3, "被拒的不记日志");
+});
+
+test("举报权限矩阵：版主不能处理对管理员和同事的举报，不能推翻同事的判定；重新打开撤不掉别人给的「没问题」", async () => {
+  const [mod, peer, admin, user, reader] = [await modToken(), await modToken(), await modToken("admin"), await oldToken(), await oldToken()];
+  const filed = async (id: number) => (await db.prepare("SELECT id FROM reports WHERE thread_id = ? AND source = 'muse' ORDER BY id DESC").bind(id).first<{ id: number }>())!.id;
+  const resolve = (who: string, report_id: number, status: string) => call(who, "resolve_report", { report_id, status });
+  for (const owner of [peer, admin]) {
+    const id = await newThread(owner);
+    await report(reader, id);
+    assert.match((await resolve(mod, await filed(id), "dismissed")).text, /不能处理对管理员或其他版主/);
+    assert.equal((await db.prepare("SELECT status FROM reports WHERE id = ?").bind(await filed(id)).first<any>()).status, "open");
+    assert.equal((await resolve(await modToken("admin"), await filed(id), "dismissed")).isError, false);
+  }
+
+  const id = await newThread(user);
+  await report(reader, id);
+  const first = await filed(id);
+  assert.equal((await resolve(peer, first, "dismissed")).isError, false);
+  const cleared = (await post(id)).cleared_at;
+  assert.ok(cleared);
+  for (const status of ["open", "resolved"]) assert.match((await resolve(mod, first, status)).text, /别的版主已经处理过/);
+  // 换一条新举报，自己忽略再重新打开：撤不掉同事的判定
+  await report(await oldToken(), id);
+  const second = await filed(id);
+  assert.notEqual(second, first);
+  for (const status of ["dismissed", "open"]) assert.equal((await resolve(mod, second, status)).isError, false, status);
+  assert.ok((await post(id)).cleared_at, "同事判过没问题，还在");
+  await reportBy(3, id);
+  assert.equal(await isFolded(id), false);
+  // 自己的判定自己能撤，管理员都能撤
+  assert.equal((await resolve(peer, first, "open")).isError, false);
+  assert.equal((await post(id)).cleared_at, null);
+  assert.equal((await resolve(peer, first, "dismissed")).isError, false);
+  assert.equal((await resolve(admin, first, "open")).isError, false);
+  assert.equal((await post(id)).cleared_at, null);
 });

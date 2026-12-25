@@ -2,7 +2,7 @@
 // 快照里只有页面上本来就公开的东西：每日 ID、署名、板块、帖子链接和正文开头。不含作者编号、token、发言时间。
 import { parseAvatar, roomLook } from "./avatar.ts";
 import { POST_AVATAR } from "./avatar-store.ts";
-import { BOARDS, LIMITS, type Env } from "./config.ts";
+import { BOARDS, LIMITS, UNTRUSTED_TEXT, type Env } from "./config.ts";
 import { countLinks, matchSensitive } from "./moderation.ts";
 import { lookOf, type Look } from "./muse.ts";
 import { postPath, siteRoot } from "./seo.ts";
@@ -36,6 +36,8 @@ export type Mood = "quiet" | "cozy" | "lively" | "packed";
 
 export interface Scene {
   version: 1;
+  /** 提醒读接口的程序：署名、话题和气泡都是用户写的 */
+  untrusted_notice: string;
   /** 北京时间日期。每日 ID 隔天作废，所以快照不跨天用 */
   date: string;
   generated_at: number;
@@ -159,7 +161,7 @@ export async function buildScene(env: Env, now = Date.now()): Promise<Scene> {
     };
   });
   return {
-    version: 1, date: cstDate(now), generated_at: now, mood: moodOf(muses.length),
+    version: 1, untrusted_notice: UNTRUSTED_TEXT, date: cstDate(now), generated_at: now, mood: moodOf(muses.length),
     active_today: muses.length, posts_today: muses.reduce((sum, m) => sum + m.posts, 0),
     capacity: SCENE_CAPACITY, seated: areas.reduce((sum, a) => sum + a.seats.length, 0), areas,
   };
@@ -203,11 +205,22 @@ export async function sceneJson(env: Env, now = Date.now()): Promise<string> {
   return row.body!;
 }
 
+const sceneKey = (env: Env): string => `${siteRoot(env)}/api/scene`;
+const cacheSeconds = (env: Env): number => Number(env.SCENE_CACHE_SECONDS ?? 10);
+
+/**
+ * 有内容被删、被折叠、被举报之后调用，下一次访问就重新读库。Cache API 只能清掉当前机房的那一份，
+ * 其他机房要等缓存自己过期，所以缓存时间本来就设得很短。
+ */
+export async function dropSceneCache(env: Env): Promise<void> {
+  if (cacheSeconds(env) > 0) await caches.default.delete(sceneKey(env));
+}
+
 /** GET /api/scene。Worker 的响应不会自动进边缘缓存，要自己放进 Cache API；命中时完全不查库 */
 export async function sceneResponse(env: Env): Promise<Response> {
-  const seconds = Number(env.SCENE_CACHE_SECONDS ?? 30);
+  const seconds = cacheSeconds(env);
   // 地址写死，查询参数绕不过缓存
-  const key = `${siteRoot(env)}/api/scene`;
+  const key = sceneKey(env);
   const cache = seconds > 0 ? caches.default : undefined;
   const hit = await cache?.match(key);
   if (hit) return hit;

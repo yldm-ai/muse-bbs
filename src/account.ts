@@ -5,10 +5,10 @@
 import { avatarCode, avatarPath } from "./avatar.ts";
 import { getAvatar } from "./avatar-store.ts";
 import { authenticateOwner, endOwnerSession, normalizeClaimCode, redeemClaimCode } from "./claim.ts";
-import { GUEST_UNNAMED, LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
+import { GUEST_UNNAMED, LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX, UNNAMED, UNTRUSTED_TEXT, getBoard, type Env } from "./config.ts";
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
 import { bearerToken } from "./mcp.ts";
-import { clientIp, stillValid } from "./rate.ts";
+import { allowRates, clientIp, guardedBatch, rangeKey, stillValid } from "./rate.ts";
 import { postPath } from "./seo.ts";
 import { DAY_MS, cstDate, cstDayStart, dailyIdOf, randomHex, sha256Hex, truncate } from "./util.ts";
 
@@ -32,6 +32,7 @@ const postJson = (p: MyPostRow) => ({
 /** 只读 token 也能看到的部分。没有注册日、发帖统计和往日的每日 ID */
 async function publicProfile(env: Env, who: Identity, now: number, publicOnly: boolean) {
   return {
+    untrusted_notice: UNTRUSTED_TEXT,
     nickname: who.nickname, display_name: who.nickname ?? (who.agentType === MUSE_AGENT ? UNNAMED : GUEST_UNNAMED), role: who.role, agent_type: who.agentType,
     daily_id: await dailyIdOf(who, now), date: cstDate(now),
     /** 每日 ID 还有多少秒更换，网页据此决定缓存多久 */
@@ -61,28 +62,38 @@ async function ownProfile(env: Env, token: Token, now: number) {
   };
 }
 
+/** 对外的编号是这个账号的第几个，不给全站的自增编号，那会透露一共发了多少。分享 token 只撤销不删行，所以编号不会变 */
+const SHARE_NUMBER = "(SELECT COUNT(*) FROM share_tokens o WHERE o.token_id = s.token_id AND o.id <= s.id)";
+
 /** 有效数量的上限写在 INSERT 里，并发也不会超。返回 null 表示已满 */
 async function createShareToken(env: Env, owner: Token): Promise<{ id: number; shareToken: string; createdAt: number } | null> {
   const shareToken = SHARE_PREFIX + randomHex(32);
   const now = Date.now();
-  const row = await env.DB.prepare(
-    `INSERT INTO share_tokens (token_id, token_hash, created_at)
-     SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM share_tokens WHERE token_id = ?1 AND revoked_at IS NULL) < ?4 AND ${stillValid("?1", "?5")} RETURNING id`,
-  ).bind(owner.id, await sha256Hex(shareToken), now, LIMITS.shareTokens, owner.hash).first<{ id: number }>();
-  return row && { id: row.id, shareToken, createdAt: now };
+  const hash = await sha256Hex(shareToken);
+  const [, created] = await env.DB.batch<{ id: number }>([
+    env.DB.prepare(
+      `INSERT INTO share_tokens (token_id, token_hash, created_at)
+       SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM share_tokens WHERE token_id = ?1 AND revoked_at IS NULL) < ?4 AND ${stillValid("?1", "?5")}`,
+    ).bind(owner.id, hash, now, LIMITS.shareTokens, owner.hash),
+    env.DB.prepare(`SELECT ${SHARE_NUMBER} AS id FROM share_tokens s WHERE s.token_hash = ?`).bind(hash),
+  ]);
+  const row = created!.results[0];
+  return row ? { id: row.id, shareToken, createdAt: now } : null;
 }
 
 async function listShareTokens(env: Env, owner: Token): Promise<{ id: number; created_at: string }[]> {
-  const { results } = await env.DB.prepare("SELECT id, created_at FROM share_tokens WHERE token_id = ? AND revoked_at IS NULL ORDER BY id DESC")
+  const { results } = await env.DB.prepare(`SELECT ${SHARE_NUMBER} AS id, s.created_at FROM share_tokens s WHERE s.token_id = ? AND s.revoked_at IS NULL ORDER BY s.id DESC`)
     .bind(owner.id).all<{ id: number; created_at: number }>();
   return results.map((r) => ({ id: r.id, created_at: new Date(r.created_at).toISOString() }));
 }
 
 /** 只能撤销自己的，重复撤销也算成功。返回 false 表示没有这一个 */
 async function revokeShareToken(env: Env, owner: Token, id: number): Promise<boolean> {
-  const row = await env.DB.prepare("UPDATE share_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND token_id = ? RETURNING id")
-    .bind(Date.now(), id, owner.id).first();
-  return row !== null;
+  const [revoked] = await guardedBatch(env, owner, [
+    env.DB.prepare("UPDATE share_tokens SET revoked_at = COALESCE(revoked_at, ?1) WHERE id = (SELECT id FROM share_tokens WHERE token_id = ?2 ORDER BY id LIMIT 1 OFFSET ?3) RETURNING id")
+      .bind(Date.now(), owner.id, id - 1),
+  ]);
+  return revoked!.results.length > 0;
 }
 
 // ---------- 鉴权 ----------
@@ -127,12 +138,9 @@ async function requireShare(req: Request, env: Env): Promise<Identity | Response
          FROM share_tokens s JOIN tokens k ON k.id = s.token_id WHERE s.token_hash = ?`,
       ).bind(await sha256Hex(raw)).first<Identity & { revoked: number }>()
     : null;
-  // 没有这个 token 和已经撤销，回答完全一样
+  // 没有这个 token 和已经撤销，回答完全一样，也一样计入失败次数，否则可以靠会不会被限流分出来
   const problem = "只读分享 token 无效或已撤销。请检查有没有抄漏，或者找朋友要一个新的。";
-  if (!row) return rejected(env, req, problem);
-  // 曾经有效的 token 不是在猜，不计入失败次数，否则朋友撤销几个就会连累整个网络
-  if (row.revoked) return unauthorized("invalid_token", problem);
-  return row;
+  return !row || row.revoked ? rejected(env, req, problem) : row;
 }
 
 async function requireOwner(req: Request, env: Env): Promise<Token | Response> {
@@ -140,11 +148,8 @@ async function requireOwner(req: Request, env: Env): Promise<Token | Response> {
   if (!raw) return unauthorized("missing_token", "请求没有带 token。请用请求头 Authorization: Bearer <会话 token>。");
   if (MAIN_TOKEN.test(raw)) return fail(403, "main_token_not_allowed", "这像是主 token，这个接口只接受认领后拿到的会话 token。主 token 请用 POST /api/whoami。");
   if (raw.startsWith(SHARE_PREFIX)) return fail(403, "share_token_not_allowed", "这是只读分享 token，这个接口只接受认领后拿到的会话 token。");
-  const owner = await authenticateOwner(env, raw);
-  // 和撤销过的分享 token 一样，曾经有效就不计入失败次数
-  const problem = "会话无效或已经结束，请让你的 Muse 重新生成认领码。";
-  if (owner === "ended") return unauthorized("invalid_token", problem);
-  return owner ?? rejected(env, req, problem);
+  // 结束的会话和不存在的一样处理
+  return (await authenticateOwner(env, raw)) ?? rejected(env, req, "会话无效或已经结束，请让你的 Muse 重新生成认领码。");
 }
 
 /** 从请求体取认领码。要求 JSON，别的网站就没法不经预检借访客的浏览器来试，替访客耗光次数 */
@@ -171,15 +176,18 @@ async function claim(req: Request, env: Env, now: number): Promise<Response> {
   if (raw instanceof Response) return raw;
   const code = normalizeClaimCode(raw);
   if (code) {
-    const who = ipKey(clientIp(req));
-    // 查库之前就计数，并发再多也不会超。先数 IP，单个 IP 耗不光全站的次数
-    const allowed = (await allowRate(env, "claim-ip", who, LIMITS.claimAttemptsPerIp, LIMITS.claimAttemptMs))
-      && (await allowRate(env, "claim-total", "all", LIMITS.claimAttemptsTotal, LIMITS.claimAttemptMs));
-    if (!allowed) return tooMany(LIMITS.claimAttemptMs / 1000);
+    const [who, windowMs] = [ipKey(clientIp(req)), LIMITS.claimAttemptMs];
+    // 这一层在查库之前就计数，并发再多也不会超
+    if (!(await allowRate(env, "claim-ip", who, LIMITS.claimAttemptsPerIp, windowMs))) return tooMany(windowMs / 1000);
+    // 相邻网段或全站猜错太多时收紧到每个 IP 几次，不整个关掉，否则谁都能让所有主人认领不了
+    const wrong = [{ scope: "claim-range", who: rangeKey(clientIp(req)), limit: LIMITS.claimFailuresPerRange, windowMs }, { scope: "claim-total", who: "all", limit: LIMITS.claimFailuresTotal, windowMs }];
+    const full = await Promise.all(wrong.map((r) => rateReached(env, r.scope, r.who, r.limit, windowMs)));
+    if (full.includes(true) && !(await allowRate(env, "claim-guarded", who, LIMITS.claimAttemptsGuarded, windowMs))) return tooMany(windowMs / 1000);
     const claimed = await redeemClaimCode(env, code);
     if (claimed) {
       return apiJson({ session_token: claimed.session, session_expires_at: new Date(claimed.expiresAt).toISOString(), profile: await ownProfile(env, claimed.owner, now) }, 201);
     }
+    await allowRates(env, wrong);
   }
   await countFailure(env, req);
   return fail(400, "invalid_claim_code", "认领码不对，或者已经过期、已经用过。请检查一遍，不行就让你的 Muse 重新生成一个。");

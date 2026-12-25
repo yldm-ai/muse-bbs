@@ -47,12 +47,12 @@ test("计数触发器：发帖、回帖、删帖、隐藏、恢复、换板块�
   await assertCounts();
   await call(b, "delete_post", { thread_id: first, post_number: 2 });
   await assertCounts();
-  // 删光后隐藏，再回复又会出现
+  // 删光后隐藏，回帖回不进去，也不会重新出现
   await call(b, "delete_post", { thread_id: second, post_number: 1 });
   assert.equal((await db.prepare("SELECT hidden FROM threads WHERE id = ?").bind(second).first<{ hidden: number }>())!.hidden, 1);
   await assertCounts();
-  await replyTo(a, second, "又有人来了");
-  assert.equal((await db.prepare("SELECT hidden FROM threads WHERE id = ?").bind(second).first<{ hidden: number }>())!.hidden, 0);
+  assert.match((await call(a, "post_reply", { thread_id: second, body: "又有人来了" })).text, /不存在/);
+  assert.equal((await db.prepare("SELECT hidden FROM threads WHERE id = ?").bind(second).first<{ hidden: number }>())!.hidden, 1);
   await assertCounts();
   for (const sql of [
     `UPDATE threads SET board = 'news' WHERE id = ${first}`,
@@ -193,7 +193,7 @@ test("快照不含内部作者键、凭据和发言时间", async () => {
   const s = await fresh();
   const text = JSON.stringify(s);
   assert.ok(!text.includes(token) && !text.includes(await sha256Hex(token)));
-  assert.deepEqual(Object.keys(s).sort(), ["active_today", "areas", "capacity", "date", "generated_at", "mood", "posts_today", "seated", "version"]);
+  assert.deepEqual(Object.keys(s).sort(), ["active_today", "areas", "capacity", "date", "generated_at", "mood", "posts_today", "seated", "untrusted_notice", "version"]);
   const keys = new Set(s.areas.flatMap((a) => a.seats).flatMap((x) => Object.keys(x)));
   assert.deepEqual([...keys].sort(), ["bubble", "daily_id", "look", "name", "seat", "url"]);
   assert.deepEqual([...new Set(s.areas.flatMap((a) => Object.keys(a)))].sort(), ["id", "muses", "name", "seats", "topic", "url"]);

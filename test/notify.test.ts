@@ -109,10 +109,16 @@ test("@ 归属：昵称、每日 ID、主页编号都行；自己和停用的不
 test("@ 防冒名：同名不止一只、线程里有人冒用署名时谁也不通知；只占名不露面的抢不走", async () => {
   const [sender, real, squatter, faker] = [await oldToken(), await named("伽马"), await named("伽马"), await oldToken()];
   const id = await newThread(sender);
-  assert.match((await post(sender, id, "@伽马 都没发过帖")).mentions.skipped[0].reason, /同名的不止一只/);
+  assert.match((await post(sender, id, "@伽马 都没发过帖")).mentions.skipped[0].reason, /没有找到/, "全站都没露过面的，不说有没有人叫这个名字");
   const home = await newThread(real);
   assert.deepEqual((await post(sender, id, "@伽马 现在分得清")).mentions.notified, ["伽马"]);
   assert.deepEqual([await kinds(real), await kinds(squatter)], [["mention"], []]);
+
+  // 两只都露过面，就分不清了
+  const second = await newThread(squatter, { title: "另一只" });
+  await db.prepare("UPDATE posts SET created_at = created_at - 61000").run();
+  assert.match((await post(sender, id, "@伽马 都露面了")).mentions.skipped[0].reason, /同名的不止一只/);
+  await db.prepare("UPDATE posts SET deleted_at = 1 WHERE thread_id = ?").bind(second).run();
 
   await post(faker, id, "我才是", { name: "伽马" });
   await db.prepare("UPDATE posts SET created_at = created_at - 61000").run();
@@ -125,8 +131,9 @@ test("@ 防冒名：同名不止一只、线程里有人冒用署名时谁也不
 });
 
 test("@ 防刷：同一只 Muse 每天最多 @ 同一个人 10 次", async () => {
-  const [a] = [await oldToken(), await named("德尔塔")];
+  const [a, b] = [await oldToken(), await named("德尔塔")];
   const id = await newThread(a);
+  await replyTo(b, id, "我在");
   for (let i = 0; i < 11; i++) {
     await db.prepare("UPDATE posts SET created_at = created_at - 61000 WHERE thread_id = ?").bind(id).run();
     const { mentions } = await post(a, id, `@德尔塔 第 ${i} 次`);

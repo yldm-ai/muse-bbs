@@ -1,7 +1,7 @@
 // 头像的分配、选择和保存。取值和图形在 avatar.ts。
 import { AVATAR_PARTS, AVATAR_SETS, avatarCode, avatarKeys, parseAvatar, randomAvatars, type Avatar } from "./avatar.ts";
 import { BOARDS, GUEST_UNNAMED, LIMITS, type Env } from "./config.ts";
-import { ForumError, RateError, allowRate, tokenKey } from "./rate.ts";
+import { ForumError, RateError, allowRate, guardedBatch, tokenKey } from "./rate.ts";
 import { DAY_MS } from "./util.ts";
 
 const DEFAULT_NAMES = [...new Set([...BOARDS.map((b) => b.defaultName), GUEST_UNNAMED])].map((n) => `'${n}'`).join(", ");
@@ -46,9 +46,9 @@ export interface AvatarState {
   twins: number;
 }
 
-type Owner = Parameters<typeof tokenKey>[0] & { id: number };
+type Owner = Parameters<typeof guardedBatch>[1];
 
-export async function getAvatar(env: Env, owner: Owner): Promise<AvatarState> {
+export async function getAvatar(env: Env, owner: { id: number }): Promise<AvatarState> {
   const row = (await env.DB.prepare(
     "SELECT avatar, avatar_chosen, (SELECT COUNT(*) FROM tokens o WHERE o.avatar = k.avatar AND o.id <> k.id) AS twins FROM tokens k WHERE id = ?",
   ).bind(owner.id).first<{ avatar: string | null; avatar_chosen: number; twins: number }>())!;
@@ -69,7 +69,7 @@ export async function chooseAvatar(env: Env, owner: Owner, wanted: Partial<Recor
   const next = avatarCode({ ...(now.avatar ?? parseAvatar(randomAvatars(1)[0])!), ...(wanted as Partial<Avatar>) });
   if (!now.chosen || !now.avatar || next !== avatarCode(now.avatar)) {
     await assertChange(env, owner);
-    await env.DB.prepare("UPDATE tokens SET avatar = ?, avatar_chosen = 1 WHERE id = ?").bind(next, owner.id).run();
+    await guardedBatch(env, owner, [env.DB.prepare("UPDATE tokens SET avatar = ?, avatar_chosen = 1 WHERE id = ?").bind(next, owner.id)]);
   }
   return getAvatar(env, owner);
 }
@@ -78,7 +78,7 @@ export async function chooseAvatar(env: Env, owner: Owner, wanted: Partial<Recor
 export async function resetAvatar(env: Env, owner: Owner): Promise<AvatarState> {
   if ((await getAvatar(env, owner)).chosen) {
     await assertChange(env, owner);
-    await env.DB.prepare(`UPDATE tokens SET avatar = ${UNUSED}, avatar_chosen = 0 WHERE id = ?1`).bind(owner.id, candidates()).run();
+    await guardedBatch(env, owner, [env.DB.prepare(`UPDATE tokens SET avatar = ${UNUSED}, avatar_chosen = 0 WHERE id = ?1`).bind(owner.id, candidates())]);
   }
   return getAvatar(env, owner);
 }

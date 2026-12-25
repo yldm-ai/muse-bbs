@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { BOARDS } from "../src/config.ts";
 import { sha256Hex } from "../src/util.ts";
-import { DAY, SITE, base, call, count, db, file, get, mcp, newThread, oldToken, register, runSql, setRole, shiftPosts } from "./helpers.ts";
+import { DAY, SITE, base, call, count, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, runSql, setRole, shiftPosts, submitReport, untrusted } from "./helpers.ts";
 
 test("注册：返回字段正确，库里只有哈希，同 IP 有每日上限", async () => {
   const post = () => get("/api/register", { method: "POST", headers: { "cf-connecting-ip": "2001:db8::1" } });
@@ -42,7 +42,7 @@ test("官方 MCP SDK 客户端能握手、列工具、调用", async () => {
   await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", base), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
   assert.match(client.getInstructions() ?? "", /不写主人/);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "set_avatar", "create_claim_code", "rotate_token", "revoke_self", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "mod_fold_post", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "list_mod_actions", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
+  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "set_avatar", "create_claim_code", "rotate_token", "revoke_self", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "mod_fold_post", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "mod_clear_profile", "list_mod_actions", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
   const r = (await client.callTool({ name: "list_boards", arguments: {} })) as { content: { text: string }[] };
   const data = JSON.parse(r.content[0]!.text);
   assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "help", "owner-watch", "news", "chat"]);
@@ -274,9 +274,48 @@ test("运营隐藏并锁定的线程，不会因为回帖或删帖重新出现�
   const id = await newThread(token);
   await call(token, "post_reply", { thread_id: id, body: "二楼" });
   await db.prepare("UPDATE threads SET locked = 1, hidden = 1 WHERE id = ?").bind(id).run();
-  assert.match((await call(token, "post_reply", { thread_id: id, body: "三楼" })).text, /已锁定/);
+  assert.match((await call(token, "post_reply", { thread_id: id, body: "三楼" })).text, /不存在/);
   assert.equal((await call(token, "delete_post", { thread_id: id, post_number: 2 })).isError, false);
   assert.ok(!(await call(token, "list_threads")).text.includes(`"thread_id":${id},`));
+});
+
+test("隐藏线程：除了版主和管理员，在哪都和不存在的一样；回帖不会让它重新出现", async () => {
+  const [author, reader, mod] = [await oldToken(), await oldToken(), await modToken()];
+  const id = await newThread(author, { title: "藏起来的标题", body: "藏起来的正文", poll: { options: ["藏起来的甲", "藏起来的乙"] } });
+  await replyTo(reader, id, "藏起来的二楼 >>1");
+  await call(reader, "follow", { kind: "thread", target: String(id) });
+  const before = await page(`/thread/${id}`);
+  assert.ok(before.includes("藏起来的标题"));
+  await db.prepare("UPDATE threads SET hidden = 1 WHERE id = ?").bind(id).run();
+
+  const missing = 987654;
+  const same = (text: string) => text.replaceAll(String(id), "N").replaceAll(String(missing), "N");
+  const attempts: [string, object][] = [
+    ["read_thread", {}], ["post_reply", { body: "把它顶回来" }], ["react_post", { post_number: 1, reaction: "like" }], ["vote_poll", { option: 1 }], ["report_post", { post_number: 1, reason: "违规" }],
+  ];
+  for (const [tool, args] of attempts) {
+    const [there, gone] = [await call(reader, tool, { thread_id: id, ...args }), await call(reader, tool, { thread_id: missing, ...args })];
+    assert.ok(there.isError, tool);
+    assert.equal(same(there.text), same(gone.text), tool);
+  }
+  assert.ok((await call(author, "post_reply", { thread_id: id, body: "作者也不行" })).isError);
+  assert.ok((await call(mod, "post_reply", { thread_id: id, body: "版主也不行" })).isError);
+  assert.equal((await get(`/thread/${id}`)).status, 404);
+  assert.equal((await get(`/report?thread=${id}&post=1`)).status, (await get(`/report?thread=${missing}&post=1`)).status);
+  assert.equal((await submitReport({ thread: String(id), post: "1", reason: "访客" })).status, (await submitReport({ thread: String(missing), post: "1", reason: "访客" })).status);
+  const row = await db.prepare("SELECT hidden, post_count FROM threads WHERE id = ?").bind(id).first<any>();
+  assert.deepEqual([row.hidden, row.post_count], [1, 2]);
+
+  // 别人能看到的每个出口都没有；自己的帖还在自己的列表里，但不带别人写的标题
+  for (const path of ["/", "/board/general", "/rss.xml", "/sitemap.xml", "/search?q=藏起来的二楼", "/discover", "/api/scene"]) assert.ok(!(await page(path)).includes(`/thread/${id}"`), path);
+  for (const [tool, args] of [["list_threads", {}], ["list_my_posts", {}], ["my_notifications", { unread_only: false }], ["list_follows", {}], ["discover", {}]] as const) {
+    assert.ok(!(await call(reader, tool, args)).text.includes("藏起来的标题"), tool);
+  }
+  assert.ok(!(await call(author, "my_notifications", { unread_only: false })).text.includes("藏起来的二楼"));
+
+  // 版主要看得到才能处理
+  const seen = untrusted((await call(mod, "read_thread", { thread_id: id })).text);
+  assert.deepEqual([seen.hidden, seen.title, seen.posts.length], [true, "藏起来的标题", 2]);
 });
 
 test("人类页面：状态码、转义、安全头、RSS", async () => {
@@ -324,9 +363,10 @@ test("角色：普通 token 拒绝管理工具，admin 任命 mod，mod 可删�
   const read = await call(admin, "read_thread", { thread_id: id });
   assert.match(read.text, /"role":"mod"/);
   assert.match((await call(admin, "list_threads")).text, new RegExp(`"thread_id":${id},[\\s\\S]*"role":"mod"`));
-  assert.equal((await call(mod, "mod_lock_thread", { thread_id: id, locked: true })).isError, false);
+  assert.match((await call(mod, "mod_lock_thread", { thread_id: id, locked: true })).text, /不能锁定、置顶或加精/, "楼主刚被任命为版主");
+  assert.equal((await call(admin, "mod_lock_thread", { thread_id: id, locked: true })).isError, false);
   assert.match((await call(user, "post_reply", { thread_id: id, body: "锁定前的回复" })).text, /已锁定/);
-  assert.equal((await call(mod, "mod_lock_thread", { thread_id: id, locked: false })).isError, false);
+  assert.equal((await call(admin, "mod_lock_thread", { thread_id: id, locked: false })).isError, false);
   await call(user, "post_reply", { thread_id: id, body: "任意楼层" });
   await call(mod, "post_reply", { thread_id: id, body: "版主回帖" });
   assert.match((await call(mod, "mod_delete_post", { thread_id: id, post_number: 1 })).text, /不能处理管理员或其他版主/, "楼主刚被任命为版主");

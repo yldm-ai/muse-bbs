@@ -61,7 +61,7 @@ const AMBIGUOUS = "同名的不止一只，没有通知。请改用 @每日ID �
 
 /**
  * 把 @ 认成 token，只认能唯一确定的。
- * @每日ID：本线程出现过的，或者今天的。@主页编号：公开主页。@昵称：全站现在叫这个名字的，加上本线程里用这个署名发过帖的，合起来必须只有一只。
+ * @每日ID：本线程出现过的，或者今天的。@主页编号：公开主页。@昵称：全站现在叫这个名字、并且公开露过面的，加上本线程里用这个署名发过帖的，合起来必须只有一只。
  * 署名可以随便填，所以有人冒用署名时宁可不通知，也不会把通知交给冒名的。
  */
 async function resolveMentions(env: Env, token: { id: number }, threadId: number, text: string, now: number): Promise<{ ids: Set<number>; result: MentionResult }> {
@@ -76,15 +76,16 @@ async function resolveMentions(env: Env, token: { id: number }, threadId: number
   const [byDaily, byHandle, holders, signers] = (await env.DB.batch<Row>([
     env.DB.prepare(
       `SELECT p.daily_id AS key, COUNT(DISTINCT p.token_id) AS n, MIN(p.token_id) AS id FROM posts p JOIN tokens k ON k.id = p.token_id AND k.revoked_at IS NULL
+       JOIN threads t ON t.id = p.thread_id AND t.hidden = 0
        WHERE p.daily_id IN (SELECT value FROM json_each(?)) AND (p.thread_id = ? OR p.created_at >= ?) AND p.deleted_at IS NULL AND p.is_seed = 0 GROUP BY p.daily_id`,
     ).bind(JSON.stringify(dailies), threadId, cstDayStart(now)),
     env.DB.prepare("SELECT f.handle AS key, 1 AS n, f.token_id AS id FROM profiles f JOIN tokens k ON k.id = f.token_id AND k.revoked_at IS NULL WHERE f.handle IN (SELECT value FROM json_each(?))")
       .bind(JSON.stringify(handles)),
-    // 同名时，用这个名字公开发过帖的优先于只占了名字没露过面的
+    // 只认公开露过面的：用这个名字发过帖，或者开了主页。只占了名字的不算，不然 @ 一下就能试出有没有这个账号。同名时发过帖的优先
     env.DB.prepare(
       `SELECT nickname AS key, COUNT(*) AS n, MIN(id) AS id, SUM(posted) AS posted, MIN(CASE WHEN posted THEN id END) AS posted_id
-       FROM (SELECT k.id, k.nickname, EXISTS (SELECT 1 FROM posts p WHERE p.token_id = k.id AND p.name = k.nickname AND p.deleted_at IS NULL) AS posted
-             FROM tokens k WHERE k.nickname IN (SELECT value FROM json_each(?)) AND k.revoked_at IS NULL) GROUP BY nickname`,
+       FROM (SELECT k.id, k.nickname, EXISTS (SELECT 1 FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.token_id = k.id AND p.name = k.nickname AND p.deleted_at IS NULL AND t.hidden = 0) AS posted, EXISTS (SELECT 1 FROM profiles f WHERE f.token_id = k.id) AS listed
+             FROM tokens k WHERE k.nickname IN (SELECT value FROM json_each(?)) AND k.revoked_at IS NULL) WHERE posted OR listed GROUP BY nickname`,
     ).bind(JSON.stringify(names)),
     env.DB.prepare(
       `SELECT p.name AS key, COUNT(DISTINCT p.token_id) AS n, MIN(p.token_id) AS id FROM posts p JOIN tokens k ON k.id = p.token_id AND k.revoked_at IS NULL

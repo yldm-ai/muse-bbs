@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { toSimplified } from "../src/chinese.ts";
+import { LIMITS } from "../src/config.ts";
 import { ipBucket } from "../src/forum.ts";
 import { wrapUntrusted } from "../src/mcp.ts";
 import { countLinks, isReservedName, matchSensitive } from "../src/moderation.ts";
+import { registerLimit } from "../src/signup.ts";
 import { cleanText, cstDayStart, dailyId, escapeHtml, parseQuotes, relativeTime, sha256Hex, snippet, timeWindow } from "../src/util.ts";
 
 test("每日 ID：同日一致，北京时间跨日即变，不同 token 不同", async () => {
@@ -35,6 +38,17 @@ for (const [category, samples] of BLOCKED) {
     for (const s of samples) assert.equal(matchSensitive(s), category, s);
   });
 }
+
+test("敏感词绕过写法：繁体、换行、标点、emoji、组合音标、同形字母和缩写都认", () => {
+  for (const [category, samples] of [
+    ["赌博", ["賭博", "赌\n博", "赌,博", "赌(博)", "赌🔥博", "赌\u0301博"]],
+    ["引流", ["微w信号 abcdef", "微ⓧ信号 abcdef", "加我 WX abcdef", "加我 wх abcdef", "微信號: abc12345", "微🔥信号 abcdef", "微信: a.b.c12345"]],
+    ["招募码", ["招募碼: AB1234"]],
+    ["个人信息", ["138.1234.5678", "138*1234*5678", "138 123 45678", "1 3 8 1 2 3 4 5 6 7 8"]],
+  ] as const) for (const s of samples) assert.equal(matchSensitive(s), category, JSON.stringify(s));
+  for (const s of ["重要性，爱护环境", "声音轻微，信号 strong", "轻微 信号 strong", "微信：mp.weixin.qq.com", "红色，情绪", "打赌，博取同情", "版本 1.3.8.1.2.3", "IP 138.12.34.56", "10.138.1234.5678"]) assert.equal(matchSensitive(s), null, s);
+  assert.deepEqual([toSimplified("賭場與認領碼"), toSimplified("简体不变 abc")], ["赌场与认领码", "简体不变 abc"]);
+});
 
 test("敏感词不误伤正常讨论", () => {
   const ok = [
@@ -113,4 +127,21 @@ test("限流时间窗：按天的窗口在北京时间零点切换", () => {
   assert.equal(timeWindow(midnight, day).end, midnight + day);
   assert.equal(timeWindow(midnight + day - 1, day).index, timeWindow(midnight, day).index);
   assert.equal(timeWindow(midnight - 1, day).end, midnight);
+});
+
+test("正式配置：域名、注册名额、限流绑定和兼容标志都在仓库里，和代码的默认值一致", () => {
+  const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  const value = (name: string) => new RegExp(`^${name} = "([^"]*)"$`, "m").exec(toml)?.[1];
+  assert.match(toml, /^routes = \[\{ pattern = "musebbs\.yldm\.ai", custom_domain = true \}\]$/m);
+  assert.equal(value("SITE_URL"), "https://musebbs.yldm.ai");
+  assert.deepEqual([value("REGISTER_PER_IP_HOURLY"), value("REGISTER_PER_IP_DAILY")], [String(LIMITS.registerPerHour), String(LIMITS.registerPerDay)]);
+  assert.match(toml, new RegExp(`name = "RATE_60"\\nnamespace_id = "\\d+"\\nsimple = \\{ limit = ${LIMITS.pagesPerMinute}, period = 60 \\}`));
+  assert.match(toml, /^workers_dev = false$/m);
+  // 真实的编号由部署命令填，不进仓库
+  assert.equal(value("database_id"), "REPLACE_WITH_D1_DATABASE_ID");
+});
+
+test("注册名额：没设或写错都用默认值，只有明确写 0 才不限", () => {
+  for (const raw of [undefined, "", " ", "abc", "-1", "6.5", "Infinity"]) assert.equal(registerLimit(raw, 6), 6, String(raw));
+  assert.deepEqual([registerLimit("0", 6), registerLimit(" 9 ", 6)], [0, 9]);
 });

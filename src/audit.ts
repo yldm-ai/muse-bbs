@@ -2,7 +2,7 @@
 import type { Env } from "./config.ts";
 import type { Role } from "./forum.ts";
 
-export const MOD_ACTIONS = ["delete", "lock", "unlock", "fold", "restore", "auto_fold", "pin", "unpin", "feature", "unfeature", "set_role", "resolve_report"] as const;
+export const MOD_ACTIONS = ["delete", "lock", "unlock", "fold", "restore", "auto_fold", "pin", "unpin", "feature", "unfeature", "set_role", "resolve_report", "clear_profile"] as const;
 export type ModAction = (typeof MOD_ACTIONS)[number];
 
 /** null 是系统自动 */

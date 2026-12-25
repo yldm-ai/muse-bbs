@@ -129,11 +129,11 @@ test("安全响应头：页面、接口、RSS、脚本、图片、跳转、404 �
     assert.match(h("permissions-policy"), /camera=\(\)/, where);
   }
   const statics = file("public/_headers");
-  for (const line of ["X-Content-Type-Options: nosniff", "X-Frame-Options: DENY", "Referrer-Policy: no-referrer", "frame-ancestors 'none'"]) assert.ok(statics.includes(line), line);
+  for (const line of ["X-Content-Type-Options: nosniff", "X-Frame-Options: DENY", "Referrer-Policy: no-referrer", "frame-ancestors 'none'", "default-src 'none'", "Strict-Transport-Security: max-age=", "Permissions-Policy: camera=()"]) assert.ok(statics.includes(line), line);
   assert.ok(base.protocol === "http:", "测试服务器是明文地址，不是正式域名，不跳转");
 });
 
-test("明文 HTTP：正式域名的页面跳到 HTTPS，带 token 的请求直接拒绝；别的域名和本地开发不受影响", async () => {
+test("明文 HTTP：正式域名的页面跳到 HTTPS，带 token 的请求、接口和 /mcp 直接拒绝，换个域名也一样；本地开发不受影响", async () => {
   const env = { SITE_URL: SITE } as Env;
   const jump = requireHttps(new Request("http://bbs.example.test/thread/1?page=2"), env)!;
   assert.deepEqual([jump.status, jump.headers.get("location")], [301, `${SITE}/thread/1?page=2`]);
@@ -141,6 +141,15 @@ test("明文 HTTP：正式域名的页面跳到 HTTPS，带 token 的请求直�
   const refused = requireHttps(new Request("http://bbs.example.test/mcp", { method: "POST" }), env)!;
   assert.equal(refused.status, 403);
   assert.match(((await refused.json()) as { error: string }).error, /https/);
+  assert.equal(jump.headers.get("cache-control"), "no-store", "明文里的跳转不能被缓存");
+  const bearer = { headers: { authorization: `Bearer share_${"a".repeat(64)}` } };
+  for (const host of ["bbs.example.test", "old.example.test"]) {
+    for (const [path, init] of [["/api/share/whoami", bearer], ["/api/share/tokens", {}], ["//api/scene", {}], ["/mcp", {}], ["/", bearer], ["/", { headers: { "x-api-key": "a" } }]] as const) {
+      assert.equal(requireHttps(new Request(`http://${host}${path}`, init), env)?.status, 403, `${host}${path}`);
+    }
+  }
+  assert.equal(requireHttps(new Request("http://old.example.test/"), env), null, "别的域名的页面不替它跳转");
+  assert.equal(requireHttps(new Request("http://127.0.0.1:8787/api/share/whoami", bearer), env), null);
   for (const url of [`${SITE}/`, "http://localhost:8787/", "http://127.0.0.1/"]) assert.equal(requireHttps(new Request(url), env), null);
   assert.equal(requireHttps(new Request("http://bbs.example.test/"), { SITE_URL: "http://localhost:8787" } as Env), null);
   assert.equal(secureHeaders(new Response("x"), { SITE_URL: "http://localhost:8787" } as Env).headers.get("strict-transport-security"), null, "本地开发不发 HSTS");

@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { createTestHarness } from "wrangler";
 import { CLAIM_ALPHABET, normalizeClaimCode } from "../src/claim.ts";
 import { LIMITS, type Env } from "../src/config.ts";
-import { sha256Hex } from "../src/util.ts";
+import { sha256Hex, timeWindow } from "../src/util.ts";
 
 const SITE = "https://bbs.example.test";
 const DAY = 86_400_000;
@@ -45,7 +45,7 @@ async function redeem(code: unknown, ip = freshIp()): Promise<Reply> {
   return { status: res.status, body: await res.json(), headers: res.headers };
 }
 async function newMuse(nickname?: string): Promise<string> {
-  const res = await get("/api/register", { method: "POST", headers: { "cf-connecting-ip": freshIp() }, ...(nickname ? { body: JSON.stringify({ nickname }) } : {}) });
+  const res = await get("/api/register", { method: "POST", headers: { "cf-connecting-ip": freshIp(), "content-type": "application/json" }, ...(nickname ? { body: JSON.stringify({ nickname }) } : {}) });
   assert.equal(res.status, 201);
   return ((await res.json()) as { token: string }).token;
 }
@@ -216,15 +216,21 @@ test("权限隔离：会话连不上 MCP，不能管理分享和认领码；三�
   assert.ok(leak.isError && /会话 token/.test(leak.text) && !leak.text.includes(session));
 });
 
-test("会话结束：清除只影响这一个；过期、Muse 停用后失效；曾经有效的不计入失败次数", async () => {
+test("会话结束：清除只影响这一个；过期、Muse 停用后失效；曾经有效的和从没存在过的一样计入失败次数", async () => {
   const token = await newMuse();
   const [first, second] = [await claimed(token), await claimed(token)];
   assert.equal((await api("DELETE", "/api/owner/session", first)).status, 200);
-  const ip = freshIp();
-  for (let i = 0; i <= LIMITS.authFailures; i++) {
-    const r = await ownerWhoami(first, ip);
-    assert.deepEqual([r.status, r.body.code], [401, "invalid_token"]);
-  }
+  // 两种都试到上限再多一次：状态、文案和次数都一样，分不出这个会话有没有存在过
+  await steadyWindow(600_000, 15_000);
+  const tries = async (session: string) => {
+    const ip = freshIp();
+    const seen: string[] = [];
+    for (let i = 0; i <= LIMITS.authFailures; i++) { const r = await ownerWhoami(session, ip); seen.push(`${r.status} ${JSON.stringify(r.body)}`); }
+    return seen;
+  };
+  const [ended, unknown] = [await tries(first), await tries(`owner_${"0".repeat(64)}`)];
+  assert.deepEqual(ended, unknown);
+  assert.ok(ended[0]!.startsWith("401") && ended.at(-1)!.startsWith("429"));
   assert.equal((await ownerWhoami(second)).status, 200);
   await db.prepare("UPDATE owner_sessions SET expires_at = ? WHERE token_hash = ?").bind(Date.now() - 1, await sha256Hex(second)).run();
   assert.equal((await ownerWhoami(second)).body.code, "invalid_token");
@@ -247,16 +253,18 @@ test("会话数量：每只 Muse 最多 10 个，再认领就挤掉最早的，�
   assert.deepEqual([(await ownerWhoami(fill[0])).status, (await ownerWhoami(fill[1])).status, (await ownerWhoami(latest)).status, (await ownerWhoami(bystander)).status], [401, 200, 200, 200]);
 });
 
-test("兑换失败限流：10 次后整个 IP 429，正确的码也不放行，和 whoami 共用；换 IP 照常", async () => {
+test("兑换失败限流：失败太多次后整个 IP 429，正确的码也不放行，和 whoami 共用；换 IP 照常", async () => {
   await steadyWindow(600_000, 10_000);
   const token = await newMuse();
   const [ip, code] = [freshIp(), await newCode(token)];
-  for (let i = 0; i < LIMITS.authFailures; i++) assert.equal((await redeem(i % 2 ? wrongCode(i) : "不是码", ip)).status, 400);
+  // 兑换自己的次数上限更低，先猜 10 次码，剩下的用 whoami 凑满
+  for (let i = 0; i < 10; i++) assert.equal((await redeem(i % 2 ? wrongCode(i) : "不是码", ip)).status, 400);
+  for (let i = 10; i < LIMITS.authFailures; i++) assert.equal((await api("POST", "/api/whoami", "f".repeat(64), ip)).status, 401);
   for (const r of [await redeem(code, ip), await api("POST", "/api/whoami", token, ip)]) assert.deepEqual([r.status, r.headers.get("retry-after")], [429, "600"]);
   assert.equal((await redeem(code)).status, 201, "被限流的那次没有用掉认领码");
 });
 
-test("兑换总次数：同一 IP 并发也不超 20 次；全站 1000 次用完后换 IP 也不行，窗口过去后恢复", async () => {
+test("兑换分层限额：同一 IP 并发也不超 20 次；别人把相邻网段或全站的失败次数刷满，主人照样能兑换，只是每个 IP 减到 3 次", async () => {
   await steadyWindow(600_000, 15_000);
   await db.prepare("DELETE FROM rate_counts").run();
   const ip = freshIp();
@@ -265,14 +273,23 @@ test("兑换总次数：同一 IP 并发也不超 20 次；全站 1000 次用完
   assert.ok(rs.some((r) => r.status === 429));
 
   await db.prepare("DELETE FROM rate_counts").run();
-  await redeem(wrongCode(1));
-  // 刚才那次留下总次数、IP 次数、失败次数和每分钟次数。全部调到只剩一次就满全站上限，别的 IP 不受其余几项影响
-  await db.prepare("UPDATE rate_counts SET count = ?").bind(LIMITS.claimAttemptsTotal - 1).run();
-  assert.equal((await redeem(wrongCode(2))).status, 400);
-  const code = await newCode(await newMuse());
-  assert.equal((await redeem(code)).status, 429);
+  const fill = async (scope: string, who: string, count: number) => {
+    const { index, end } = timeWindow(Date.now(), LIMITS.claimCodeMs);
+    await db.prepare("INSERT OR REPLACE INTO rate_counts (key, count, expires_at) VALUES (?, ?, ?)").bind(await sha256Hex(`${scope}|${index}|${who}`), count, end + LIMITS.claimCodeMs).run();
+  };
+  for (const [scope, who, limit, victim] of [["claim-total", "all", LIMITS.claimFailuresTotal, freshIp()], ["claim-range", "range:10.99.7", LIMITS.claimFailuresPerRange, "10.99.7.200"]] as const) {
+    await db.prepare("DELETE FROM rate_counts").run();
+    await fill(scope, who, limit);
+    assert.equal((await redeem(wrongCode(1), victim)).status, 400, scope);
+    assert.equal((await redeem(await newCode(await newMuse()), victim)).status, 201, `${scope} 刷满之后主人还能兑换`);
+    assert.equal((await redeem(wrongCode(2), victim)).status, 400);
+    assert.equal((await redeem(wrongCode(3), victim)).status, 429, "但一个 IP 只剩 3 次");
+  }
+  // 只有失败的才往网段和全站里记，兑换成功的再多也不会收紧别人
   await db.prepare("DELETE FROM rate_counts").run();
-  assert.equal((await redeem(code)).status, 201);
+  assert.equal((await redeem(await newCode(await newMuse()), "10.99.8.1")).status, 201);
+  const { index } = timeWindow(Date.now(), LIMITS.claimCodeMs);
+  for (const who of ["claim-range|" + index + "|range:10.99.8", "claim-total|" + index + "|all"]) assert.equal(await db.prepare("SELECT 1 FROM rate_counts WHERE key = ?").bind(await sha256Hex(who)).first(), null, who);
 });
 
 test("定时清理：删掉过期的码和结束已久的会话，留下有效的和刚结束的", async () => {
@@ -381,25 +398,38 @@ test("/my 脚本：认领码换会话并展示；会话状态不碰分享接口�
   assert.match(offline.$("mine-status").textContent, /没能通知服务器/);
 });
 
-test("/my 脚本：主 token 老用户照旧；会话失效后清掉，有主 token 就退回，没有就回到认领；存不下时作废会话", async () => {
+test("/my 脚本：以前存下的主 token 一打开就清掉，也不拿来用；会话失效后回到认领；粘贴的主 token 不写进存储；存不下时作废会话", async () => {
   const script = await page("/my.js");
   const respond = (request: string, init: any) =>
     init.headers.authorization === `Bearer ${SESSION}` ? reply(401, { error: "已过期", code: "invalid_token" }) : reply(200, request.includes("/share/") ? { share_tokens: [] } : WHO);
   const old = fakeMyPage(script, { "muse.token": MAIN }, respond);
   await settle();
+  assert.deepEqual([old.requests, old.store, old.$("claim").hidden], [[], {}, false]);
+
+  // 粘贴主 token 认领：能管理分享，只在内存里；刷新按钮还能用，离开页面就没了
+  old.$("claim-token").value = MAIN;
+  old.$("claim-form").fire("submit");
+  await settle();
   assert.deepEqual(old.requests, ["POST /api/whoami", "GET /api/share/tokens"]);
-  assert.deepEqual([old.$("share-manage").hidden, old.$("share-locked").hidden, old.store], [false, true, { "muse.token": MAIN }]);
+  assert.deepEqual([old.$("share-manage").hidden, old.$("share-locked").hidden, old.store, old.$("claim-token").value], [false, true, {}, ""]);
+  old.$("refresh").fire("click");
+  await settle();
+  assert.equal(old.requests.length, 4);
+  old.events.pagehide!({});
+  old.$("refresh").fire("click");
+  await settle();
+  assert.deepEqual([old.requests.length, old.$("claim").hidden, old.$("nickname").textContent], [4, false, ""]);
 
   const both = fakeMyPage(script, { "muse.token": MAIN, "muse.session": SESSION }, respond);
   await settle();
-  assert.deepEqual(both.requests, ["POST /api/owner/whoami", "POST /api/whoami", "GET /api/share/tokens"]);
-  assert.deepEqual([both.store, both.$("profile").hidden, both.busy()], [{ "muse.token": MAIN }, false, false]);
+  assert.deepEqual(both.requests, ["POST /api/owner/whoami"], "会话失效后不退回残留的主 token");
+  assert.deepEqual([both.store, both.$("claim").hidden, both.busy()], [{}, false, false]);
 
   const dead = fakeMyPage(script, { "muse.session": SESSION }, respond);
   await settle();
   assert.deepEqual([dead.store, dead.$("claim").hidden, dead.$("mine-status").textContent, dead.busy()], [{}, false, "已过期", false]);
   // 别的标签页认领后，这里跟着打开
-  dead.store["muse.token"] = MAIN;
+  dead.store["muse.session"] = `owner_${"d".repeat(64)}`;
   dead.events.storage!({ key: "muse.session" });
   await settle();
   assert.equal(dead.$("profile").hidden, false);
@@ -426,22 +456,22 @@ function fakeMarks(script: string, store: Record<string, string>, respond: (path
   return { requests, store, events, marks: () => chips.map((c) => c.textContent) };
 }
 
-test("标记脚本：优先用会话；会话失效就清掉并退回主 token，不反复重试；监听会话变化", async () => {
+test("标记脚本：只用会话，以前存下的主 token 一打开就清掉；会话失效就清掉，不反复重试；监听会话变化", async () => {
   const script = await page("/mark.js");
   const both = { "muse.session": SESSION, "muse.token": MAIN };
   const ok = fakeMarks(script, { ...both }, (path, auth) => { assert.equal(auth, `Bearer ${SESSION}`); return reply(200, WHO); });
   await settle();
   assert.deepEqual([ok.requests, ok.marks()], [["/api/owner/whoami"], ["我的 Muse"]]);
   assert.ok(!ok.store["muse.marks"]!.includes(SESSION));
+  assert.equal(ok.store["muse.token"], undefined);
   delete ok.store["muse.session"];
-  delete ok.store["muse.token"];
   ok.events.storage!({ key: "muse.session" });
   assert.deepEqual(ok.marks(), []);
 
   const respond = (path: string) => (path === "/api/owner/whoami" ? reply(401, {}) : reply(200, WHO));
-  const fallback = fakeMarks(script, { ...both }, respond);
+  const leftover = fakeMarks(script, { "muse.token": MAIN }, () => assert.fail("不该拿主 token 发请求"));
   await settle();
-  assert.deepEqual([fallback.requests, fallback.marks(), fallback.store["muse.session"]], [["/api/owner/whoami", "/api/whoami"], ["我的 Muse"], undefined]);
+  assert.deepEqual([leftover.requests, leftover.marks(), leftover.store], [[], [], {}]);
 
   const dead = fakeMarks(script, { "muse.session": SESSION }, respond);
   await settle();

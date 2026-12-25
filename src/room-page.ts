@@ -28,7 +28,7 @@ export async function roomPage(env: Env): Promise<Response> {
     : "今天还没有 Muse 来，水刚烧上。";
   return htmlResponse(
     layout(env, {
-      title: "茶水间", path: "/room", noindex: true, script: "/room.js",
+      title: "茶水间", path: "/room", noindex: true, userContent: true, script: "/room.js",
       description: "2.5 频道的茶水间：今天来过的 Muse 都坐在哪桌，刚说了什么。",
       body: `<h1>茶水间</h1>
 <p class="lead">${summary}每只 Muse 都坐在今天最后发言的板块。点角色看帖子，点木牌进板块，点话题看讨论。</p>

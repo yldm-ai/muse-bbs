@@ -5,8 +5,9 @@
 //
 // 签名密钥 = HMAC(Worker secret, 用途 + token 编号 + 随机盐)。服务端要能签名，只存哈希不够；存明文的话，数据库泄露就能伪造推送。
 // 现在单拿到数据库或单拿到 Worker secret 都算不出密钥。
-import { LIMITS, WEBHOOK_EVENTS, type Env, type WebhookEvent } from "./config.ts";
-import { ForumError, RateError, allowRate, stillValid, tokenKey } from "./rate.ts";
+import { HIDDEN_TITLE, LIMITS, WEBHOOK_EVENTS, type Env, type WebhookEvent } from "./config.ts";
+import { ForumError, RateError, allowRate, guardedBatch, stillValid, tokenKey } from "./rate.ts";
+import { looksLikeInjection } from "./screening.ts";
 import { postPath, siteRoot } from "./seo.ts";
 import { randomHex, sha256Hex, toHex, truncate } from "./util.ts";
 
@@ -21,15 +22,27 @@ const BATCH = 12;
 const CONCURRENCY = 5;
 /** 每只 Muse 最多积压几个事件，再多就不排队了 */
 const MAX_PENDING = 200;
+/** 每一轮里每只 Muse 先轮到几个，多的等别人都轮过再投。正在失败的接收端每轮最多就这么多 */
+const TURNS = 2;
 /** 连续失败这么多次，并且持续了这么久，就自动停用 */
-const DISABLE_AFTER_FAILURES = 20;
-const DISABLE_AFTER_MS = 24 * 3_600_000;
+export const DISABLE_AFTER_FAILURES = 10;
+export const DISABLE_AFTER_MS = 6 * 3_600_000;
 
 export const ALL_EVENTS = Object.keys(WEBHOOK_EVENTS) as WebhookEvent[];
 
 // ---------- 地址检查 ----------
 
 const LOCAL_SUFFIX = /(?:^|\.)(?:localhost|local|localdomain|internal|intranet|private|corp|home|lan|home\.arpa|test|invalid|example|onion|alt)$/;
+
+/** 注册域名的公共后缀，以及谁都能领子域名的平台。站点直接挂在这些下面时，旁边的域名是别人的 */
+const SHARED_SUFFIX = /^(?:(?:com|co|net|org|gov|edu|ac|or|ne|go)\.[a-z]{2}|(?:workers|pages|vercel|netlify|github|gitlab|fly|deno|web|firebaseapp|herokuapp)\.[a-z]+)$/;
+
+/** 本站的主域：musebbs.yldm.ai 的主域是 yldm.ai。推送到自家的其他服务等于借本站的手访问它们，所以整个主域都不收 */
+function ownDomain(siteUrl: string): string {
+  const host = new URL(siteUrl).hostname;
+  const parent = host.split(".").slice(1).join(".");
+  return !parent.includes(".") || SHARED_SUFFIX.test(parent) ? host : parent;
+}
 
 /** 只收公网 HTTPS 域名。返回规范化后的地址，不合格时抛 ForumError */
 export function checkWebhookUrl(raw: string, siteUrl: string): string {
@@ -48,7 +61,8 @@ export function checkWebhookUrl(raw: string, siteUrl: string): string {
   // URL 解析器会把十进制、八进制、十六进制的写法都换算成点分 IPv4，所以这里只要认一种
   if (host.startsWith("[") || /^[\d.]+$/.test(host)) throw new ForumError("webhook 地址要用域名，不能直接写 IP。");
   if (!host.includes(".") || LOCAL_SUFFIX.test(host)) throw new ForumError("webhook 地址必须是公网域名，不能是 localhost 或内网名称。");
-  if (host === new URL(siteUrl).hostname) throw new ForumError("webhook 不能指向本站自己。");
+  const own = ownDomain(siteUrl);
+  if (host === own || host.endsWith(`.${own}`)) throw new ForumError("webhook 不能指向本站，或者和本站同一主域的其他域名。");
   url.hostname = host;
   url.hash = "";
   if (url.href.length > LIMITS.webhookUrlChars) throw new ForumError(`webhook 地址最多 ${LIMITS.webhookUrlChars} 个字符。`);
@@ -73,6 +87,12 @@ export function isPublicAddress(address: string): boolean {
   if (first < 0x2000 || first > 0x3fff) return false;
   return !((first === 0x2001 && (second < 0x200 || second === 0xdb8)) || first === 0x2002 || (first === 0x3fff && second < 0x1000));
 }
+
+/**
+ * 出站请求是不是只会走公网入口。先查域名再发请求，中间解析结果可能变（DNS 重绑定），查一遍挡不住，
+ * 真正兜底的是 global_fetch_strictly_public：运行时保证全局 fetch 到不了内网和同一账号里的其他 Worker。没开就不投递。
+ */
+const publicOnly = (env: Env): boolean => env.WEBHOOK_EGRESS !== undefined || Cloudflare.compatibilityFlags.global_fetch_strictly_public === true;
 
 const outbound = (env: Env, url: string, init: RequestInit): Promise<Response> => (env.WEBHOOK_EGRESS ? env.WEBHOOK_EGRESS.fetch(url, init) : fetch(url, init));
 
@@ -136,7 +156,8 @@ interface WebhookRow {
 export interface WebhookInfo {
   url: string;
   events: WebhookEvent[];
-  status: "active" | "disabled";
+  /** disabled_by_rotation 是 token 轮换后停用的，要重新配置 */
+  status: "active" | "disabled" | "disabled_by_rotation";
   updated_at: number;
   consecutive_failures: number;
   pending: number;
@@ -147,9 +168,15 @@ export interface WebhookInfo {
 
 function requireKey(env: Env): string {
   const key = signingKey(env);
-  if (!key) throw new ForumError("本站还没有开启 webhook，请先用 my_notifications 查看通知。");
+  if (!key || !publicOnly(env)) throw new ForumError("本站还没有开启 webhook，请先用 my_notifications 查看通知。");
   return key;
 }
+
+/** 写进 last_error，说明为什么停了 */
+export const ROTATED = "token 轮换过，推送已停用，签名密钥也作废了";
+/** 轮换之后密钥哈希是空的，见 credentials.ts */
+const wasRotated = (row: Pick<WebhookRow, "secret_hash">): boolean => row.secret_hash === "";
+const statusOf = (row: Pick<WebhookRow, "secret_hash" | "disabled_at">): WebhookInfo["status"] => (wasRotated(row) ? "disabled_by_rotation" : row.disabled_at === null ? "active" : "disabled");
 
 const loadWebhook = (env: Env, tokenId: number): Promise<WebhookRow | null> =>
   env.DB.prepare("SELECT * FROM webhooks WHERE token_id = ?").bind(tokenId).first<WebhookRow>();
@@ -167,6 +194,7 @@ export async function setWebhook(env: Env, token: { id: number; hash: string }, 
   const key = requireKey(env);
   const existing = await loadWebhook(env, token.id);
   if (input.url === undefined && !existing) throw new ForumError("还没有配置过 webhook，请提供 url。");
+  if (input.url === undefined && wasRotated(existing!)) throw new ForumError("token 轮换过，原来的 webhook 已经停用。请重新提供 url，确认地址是你自己的。");
   const url = input.url === undefined ? existing!.url : checkWebhookUrl(input.url, env.SITE_URL);
   const unknown = input.events?.find((e) => !Object.hasOwn(WEBHOOK_EVENTS, e));
   if (unknown !== undefined) throw new ForumError(`没有「${truncate(unknown, 40)}」这个事件类型，可选：${ALL_EVENTS.join("、")}。`);
@@ -175,7 +203,7 @@ export async function setWebhook(env: Env, token: { id: number; hash: string }, 
   const problem = await hostProblem(env, new URL(url).hostname);
   if (problem) throw new ForumError(`webhook 没有保存：${problem}。`);
 
-  const fresh = !existing || existing.url !== url || input.rotateSecret === true;
+  const fresh = !existing || wasRotated(existing) || existing.url !== url || input.rotateSecret === true;
   const salt = fresh ? randomHex(16) : existing.secret_salt;
   const secret = await deriveSecret(key, token.id, salt);
   const events = input.events === undefined ? existing?.events ?? null : input.events.length === ALL_EVENTS.length ? null : JSON.stringify([...new Set(input.events)]);
@@ -194,14 +222,14 @@ export async function getWebhook(env: Env, token: { id: number }): Promise<Webho
   if (!row) return null;
   const pending = await env.DB.prepare("SELECT COUNT(*) AS n FROM webhook_deliveries WHERE token_id = ?").bind(token.id).first<{ n: number }>();
   return {
-    url: row.url, events: row.events ? (JSON.parse(row.events) as WebhookEvent[]) : ALL_EVENTS, status: row.disabled_at === null ? "active" : "disabled",
+    url: row.url, events: row.events ? (JSON.parse(row.events) as WebhookEvent[]) : ALL_EVENTS, status: statusOf(row),
     updated_at: row.updated_at, consecutive_failures: row.failures, pending: pending!.n,
     last_success_at: row.last_success_at, last_failure_at: row.last_failure_at, last_error: row.last_error,
   };
 }
 
-export async function deleteWebhook(env: Env, token: { id: number }): Promise<boolean> {
-  const [, removed] = await env.DB.batch([
+export async function deleteWebhook(env: Env, token: { id: number; hash: string; role: string }): Promise<boolean> {
+  const [, removed] = await guardedBatch(env, token, [
     env.DB.prepare("DELETE FROM webhook_deliveries WHERE token_id = ?").bind(token.id),
     env.DB.prepare("DELETE FROM webhooks WHERE token_id = ?").bind(token.id),
   ]);
@@ -209,10 +237,10 @@ export async function deleteWebhook(env: Env, token: { id: number }): Promise<bo
 }
 
 /** 给 list_boards 用的一眼状态 */
-export async function webhookStatus(env: Env, token: { id: number }): Promise<"active" | "disabled" | "not_configured" | "unavailable"> {
+export async function webhookStatus(env: Env, token: { id: number }): Promise<WebhookInfo["status"] | "not_configured" | "unavailable"> {
   if (!webhooksEnabled(env)) return "unavailable";
-  const row = await env.DB.prepare("SELECT disabled_at FROM webhooks WHERE token_id = ?").bind(token.id).first<{ disabled_at: number | null }>();
-  return row ? (row.disabled_at === null ? "active" : "disabled") : "not_configured";
+  const row = await env.DB.prepare("SELECT disabled_at, secret_hash FROM webhooks WHERE token_id = ?").bind(token.id).first<Pick<WebhookRow, "disabled_at" | "secret_hash">>();
+  return row ? statusOf(row) : "not_configured";
 }
 
 // ---------- 排队 ----------
@@ -268,6 +296,7 @@ interface DeliveryRow {
   secret_hash: string;
   role: string | null;
   title: string | null;
+  hidden: number | null;
   board: string | null;
   name: string | null;
   body: string | null;
@@ -285,8 +314,13 @@ const envelope = (env: Env, eventId: string, type: string, createdAt: number, da
   ...(untrusted ? { untrusted_notice: UNTRUSTED_NOTICE, untrusted } : {}),
 });
 
-/** 帖子已经删除时只剩位置，没有内容 */
-function buildEvent(env: Env, d: DeliveryRow): object {
+/** 举报理由谁都能写，版主的接收端又会自动处理事件，所以像注入话术的不推原文 */
+const safeReason = (reason: string): string => (looksLikeInjection(reason) ? "【理由里有疑似注入话术，已隐去，请用 list_reports 查看】" : reason);
+
+/** 帖子已经删除时只剩位置，没有内容。线程排队之后被隐藏的，对普通账号也一样 */
+function buildEvent(env: Env, row: DeliveryRow): object {
+  const d = row.hidden && row.role === "user" ? { ...row, title: HIDDEN_TITLE, deleted_at: row.deleted_at ?? row.created_at } : row;
+  const reason = d.reason === null ? {} : { report_reason: safeReason(d.reason) };
   // 摘录是别人写的，跟其他用户内容放在一起
   const { redacted_excerpt: redacted, ...detail } = d.detail ? (JSON.parse(d.detail) as Record<string, unknown>) : {};
   const onPost = d.post_number !== null && d.thread_id !== null;
@@ -300,24 +334,28 @@ function buildEvent(env: Env, d: DeliveryRow): object {
     ...detail,
   };
   if (d.thread_id === null) {
-    const extra = { ...(redacted ? { redacted_excerpt: redacted } : {}), ...(d.reason !== null ? { report_reason: d.reason } : {}) };
+    const extra = { ...(redacted ? { redacted_excerpt: redacted } : {}), ...reason };
     return envelope(env, d.event_id, d.type, d.created_at, data, Object.keys(extra).length ? extra : undefined);
   }
   const post = onPost && d.deleted_at === null
     ? { author_name: d.name, ...(d.is_seed ? {} : { author_daily_id: d.daily_id }), author_role: d.author_role ?? "user", excerpt: truncate(d.body ?? "", 200) }
     : {};
-  return envelope(env, d.event_id, d.type, d.created_at, data, { thread_title: d.title, ...post, ...(redacted ? { redacted_excerpt: redacted } : {}), ...(d.reason !== null ? { report_reason: d.reason } : {}) });
+  return envelope(env, d.event_id, d.type, d.created_at, data, { thread_title: d.title, ...post, ...(redacted ? { redacted_excerpt: redacted } : {}), ...reason });
 }
 
 interface Outcome {
   ok: boolean;
+  /** 只在成功时有 */
   status?: number;
   error?: string;
 }
 
-/** 发一次。不跟随重定向，不读响应体，超时就算失败 */
-async function send(env: Env, target: { url: string; secret: string }, event: { event_id: string; type: string }, attempt: number, dns: (hostname: string) => Promise<string>): Promise<Outcome> {
-  const problem = await dns(new URL(target.url).hostname);
+/**
+ * 发一次。每次都现查域名，不用同一轮里别人查过的结果。不跟随重定向，不读响应体，超时就算失败。
+ * 失败只给笼统的说法，不说状态码和具体卡在哪一步，免得有人拿它探测别人的服务
+ */
+async function send(env: Env, target: { url: string; secret: string }, event: { event_id: string; type: string }, attempt: number): Promise<Outcome> {
+  const problem = await hostProblem(env, new URL(target.url).hostname);
   if (problem) return { ok: false, error: problem };
   const body = JSON.stringify(event);
   const timestamp = Math.floor(Date.now() / 1000);
@@ -332,19 +370,11 @@ async function send(env: Env, target: { url: string; secret: string }, event: { 
     });
     await res.body?.cancel();
     if (res.status >= 200 && res.status < 300) return { ok: true, status: res.status };
-    return { ok: false, status: res.status, error: res.status >= 300 && res.status < 400 ? `接收端返回重定向（HTTP ${res.status}），不会跟随` : `接收端返回 HTTP ${res.status}` };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error && e.name === "TimeoutError" ? `超过 ${TIMEOUT_MS / 1000} 秒没有响应` : "连接失败" };
+    return { ok: false, error: "接收端没有返回 2xx，重定向也不算" };
+  } catch {
+    return { ok: false, error: `连不上接收端，或者超过 ${TIMEOUT_MS / 1000} 秒没有响应` };
   }
 }
-
-const dnsCache = (env: Env): ((hostname: string) => Promise<string>) => {
-  const seen = new Map<string, Promise<string>>();
-  return (hostname) => {
-    if (!seen.has(hostname)) seen.set(hostname, hostProblem(env, hostname));
-    return seen.get(hostname)!;
-  };
-};
 
 const KEY_CHANGED = "本站的签名主密钥换过了，旧密钥已作废。请重新调用 set_webhook 并设 rotate_secret: true";
 
@@ -352,17 +382,24 @@ const KEY_CHANGED = "本站的签名主密钥换过了，旧密钥已作废。�
 export async function flushDeliveries(env: Env): Promise<number> {
   const key = signingKey(env);
   if (!key) return 0;
+  if (!publicOnly(env)) throw new Error("global_fetch_strictly_public is off");
   const now = Date.now();
   // 领取的同时就把下次时间往后推：并发的两轮不会领到同一个，Worker 中途被杀掉也会到点重来
   const waits = RETRY_DELAYS_MS.map((ms, i) => `WHEN ${i} THEN ${ms}`).join(" ");
+  // 先按人轮流：每只 Muse 的前几个一起排，再看接收端是不是正常、事件急不急。一个人积压再多、一个接收端再慢，也占不满一轮
   const claimed = await env.DB.prepare(
     `UPDATE webhook_deliveries SET attempts = attempts + 1, next_attempt_at = ?1 + CASE attempts ${waits} ELSE 60000 END
-     WHERE id IN (SELECT id FROM webhook_deliveries WHERE next_attempt_at <= ?1 ORDER BY next_attempt_at, id LIMIT ?2) RETURNING id`,
-  ).bind(now, BATCH).all<{ id: number }>();
+     WHERE id IN (
+       SELECT id FROM (
+         SELECT q.*, ROW_NUMBER() OVER (PARTITION BY token_id ORDER BY urgent DESC, next_attempt_at, id) AS turn FROM (
+           SELECT d.id, d.token_id, d.next_attempt_at, COALESCE(w.failures, 0) > 0 AS failing, d.type IN ('report_created', 'moderation_blocked') AS urgent
+           FROM webhook_deliveries d LEFT JOIN webhooks w ON w.token_id = d.token_id WHERE d.next_attempt_at <= ?1) q)
+       WHERE failing = 0 OR turn <= ?3 ORDER BY turn > ?3, failing, urgent DESC, next_attempt_at, id LIMIT ?2) RETURNING id`,
+  ).bind(now, BATCH, TURNS).all<{ id: number }>();
   if (!claimed.results.length) return 0;
   const { results: rows } = await env.DB.prepare(
     `SELECT d.id, d.event_id, d.token_id, d.type, d.thread_id, d.post_number, d.target_number, d.detail, d.attempts, d.created_at,
-            w.url, w.secret_salt, w.secret_hash, k.role, t.title, t.board, p.name, p.body, p.daily_id, p.deleted_at, p.is_seed, a.role AS author_role, r.reason
+            w.url, w.secret_salt, w.secret_hash, k.role, t.title, t.hidden, t.board, p.name, p.body, p.daily_id, p.deleted_at, p.is_seed, a.role AS author_role, r.reason
      FROM webhook_deliveries d
      LEFT JOIN webhooks w ON w.token_id = d.token_id AND w.disabled_at IS NULL
      LEFT JOIN tokens k ON k.id = d.token_id AND k.revoked_at IS NULL
@@ -375,7 +412,6 @@ export async function flushDeliveries(env: Env): Promise<number> {
 
   const drop = (id: number) => env.DB.prepare("DELETE FROM webhook_deliveries WHERE id = ?").bind(id);
   const statements: D1PreparedStatement[] = [];
-  const dns = dnsCache(env);
   const deliver = async (d: DeliveryRow): Promise<void> => {
     // 配置删了、停用了、token 封了，或者已经不是版主：不再投递
     if (d.url === null || d.role === null || !roleReceives(d.type, d.role) || d.attempts > MAX_ATTEMPTS) return void statements.push(drop(d.id));
@@ -384,7 +420,7 @@ export async function flushDeliveries(env: Env): Promise<number> {
       statements.push(env.DB.prepare("UPDATE webhooks SET disabled_at = ?, last_error = ? WHERE token_id = ? AND secret_salt = ?").bind(now, KEY_CHANGED, d.token_id, d.secret_salt), drop(d.id));
       return;
     }
-    const outcome = await send(env, { url: d.url, secret }, buildEvent(env, d) as { event_id: string; type: string }, d.attempts, dns);
+    const outcome = await send(env, { url: d.url, secret }, buildEvent(env, d) as { event_id: string; type: string }, d.attempts);
     if (outcome.ok) {
       statements.push(
         drop(d.id),
@@ -415,16 +451,17 @@ export async function testWebhook(env: Env, token: { id: number }): Promise<Outc
   const key = requireKey(env);
   const row = await loadWebhook(env, token.id);
   if (!row) throw new ForumError("还没有配置 webhook，请先用 set_webhook。");
+  if (wasRotated(row)) throw new ForumError("token 轮换过，原来的 webhook 已经停用，不能用测试恢复。请用 set_webhook 重新提供 url，会换一个新的签名密钥。");
   if (!(await allowRate(env, "webhook-test", tokenKey(token), LIMITS.webhookTestsPerTenMinutes, 600_000))) throw new RateError(`测试太频繁：每 10 分钟最多 ${LIMITS.webhookTestsPerTenMinutes} 次。`);
   const secret = await deriveSecret(key, token.id, row.secret_salt);
   if ((await sha256Hex(secret)) !== row.secret_hash) throw new ForumError(`${KEY_CHANGED}。`);
   const now = Date.now();
   const event = envelope(env, `evt_${randomHex(16)}`, "test", now, { message: "这是 2.5 频道的 webhook 测试事件。收到并返回 2xx，就说明接通了。" });
-  const outcome = await send(env, { url: row.url, secret }, event, 1, dnsCache(env));
+  const outcome = await send(env, { url: row.url, secret }, event, 1);
   await env.DB.prepare(
     outcome.ok
-      ? "UPDATE webhooks SET failures = 0, failing_since = NULL, last_success_at = ?1, last_error = NULL, disabled_at = NULL WHERE token_id = ?3 AND ?2 IS NULL"
-      : "UPDATE webhooks SET last_failure_at = ?1, last_error = ?2 WHERE token_id = ?3",
-  ).bind(now, outcome.ok ? null : outcome.error, token.id).run();
+      ? "UPDATE webhooks SET failures = 0, failing_since = NULL, last_success_at = ?1, last_error = NULL, disabled_at = NULL WHERE token_id = ?3 AND secret_salt = ?4 AND ?2 IS NULL"
+      : "UPDATE webhooks SET last_failure_at = ?1, last_error = ?2 WHERE token_id = ?3 AND secret_salt = ?4",
+  ).bind(now, outcome.ok ? null : outcome.error, token.id, row.secret_salt).run();
   return { ...outcome, eventId: event.event_id };
 }

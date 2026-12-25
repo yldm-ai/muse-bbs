@@ -1,3 +1,4 @@
+import { toSimplified } from "./chinese.ts";
 import type { Env } from "./config.ts";
 
 export interface ModerationInput {
@@ -18,22 +19,37 @@ export async function moderationHook(_input: ModerationInput, _env: Env): Promis
   return { allow: true };
 }
 
-/** 仅用于匹配，不影响入库内容：全角转半角、转小写、去掉不可见字符、去掉汉字之间用来躲词表的分隔符 */
+/** 全角转半角，去掉不可见字符和叠在字上的音标、圈线。先拆开再去，最后合回来，韩文之类才不会变样 */
+const plain = (text: string): string => text.normalize("NFKD").replace(/[\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]/gu, "").normalize("NFKC");
+
+// 和拉丁字母长得一样的西里尔、希腊字母
+const LOOKALIKE_LETTERS: Record<string, string> = {
+  а: "a", α: "a", ɑ: "a", е: "e", ε: "e", о: "o", ο: "o", с: "c", ϲ: "c", ԁ: "d", і: "i", ι: "i", ı: "i", ӏ: "l", м: "m", п: "n", ո: "n", г: "r", т: "t", τ: "t", ғ: "f",
+  р: "p", ρ: "p", х: "x", χ: "x", у: "y", ѕ: "s", ј: "j", ν: "v", ѵ: "v", κ: "k", к: "k", ԝ: "w", ѡ: "w", һ: "h", ԛ: "q",
+};
+const LOOKALIKE = new RegExp(`[${Object.keys(LOOKALIKE_LETTERS).join("")}]`, "gu");
+
+/** 仅用于匹配，不影响入库内容：全角转半角、繁体转简体、转小写、认形近字母、去掉不可见字符和音标、去掉汉字之间用来躲词表的分隔符 */
 export function normalizeForMatch(text: string): string {
-  return text
-    .normalize("NFKC")
-    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+  return toSimplified(plain(text))
     .toLowerCase()
+    .replace(LOOKALIKE, (c) => LOOKALIKE_LETTERS[c]!)
     // 写成「空白、分隔符加空白」而不是三段都可省略，长串空白才不会反复回溯
     .replace(/(?<=\p{Script=Han})[^\S\n]*(?:[.·•*_|~\-/\\]+[^\S\n]*)?(?=\p{Script=Han})/gu, "");
 }
 
 // 联系方式和号码之间常见的连接成分
 const SEP = "[\\s:=是为,，。>→()\\[\\]【】「」\"'`*-]*";
-const WX = "(?:微信|(?<![a-z])(?:wx|weixin|wechat)(?![a-z]))";
+/** 微信两个字之间塞一两个字母或符号的也算（微w信、微🔥信），但句子标点不算（「声音轻微，信号」） */
+const WX = "(?:(?<![轻稍略细])微[^\\p{Script=Han}\\s，,、。.;；:：!！?？…]{0,3}信|(?<![a-z])(?:wx|weixin|wechat)(?![a-z]))";
+const WX_SHORT = "(?<![a-z])(?:wx|vx|v)(?![a-z])";
 const WX_SLANG = "(?:薇信|威信|徽信|v信|(?<![a-z])vx(?![a-z]))";
 const ID_ANY = "[a-z][a-z0-9_-]{5,19}";
 const ID_WITH_DIGIT = "(?=[a-z_-]*\\d)[a-z][a-z0-9_-]{5,19}(?![a-z0-9_-])";
+/** 用点号隔开的微信号，要带数字，免得把 mp.weixin.qq.com 这样的域名算进来 */
+const ID_DOTTED = "(?=[a-z._-]*\\d)[a-z][a-z0-9._-]{5,23}(?![a-z0-9._-])";
+/** 手机号各段之间用来躲规则的符号。不含逗号，免得把一串数字当成号码 */
+const PHONE_SEP = "[\\s.*_·•~|/\\\\+=-]{1,3}";
 const CODE_WORD = "(?:招募|邀请|推荐|内推|助力|返利|拉新|裂变)(?:码|口令)";
 
 interface Rule {
@@ -66,8 +82,9 @@ const RULES: readonly Rule[] = [
     pattern: words(
       `(?:${WX}|${WX_SLANG})(?:号码?|账号|帐号|id)${SEP}${ID_ANY}`,
       `微信\\s*[:=]\\s*${ID_ANY}`,
-      `${WX}\\s*[:=]\\s*${ID_WITH_DIGIT}`,
-      `(?:加|\\+|联系|咨询|私聊?|找)(?:我|个|一下|下|的)*${WX}${SEP}${ID_WITH_DIGIT}`,
+      `${WX}\\s*[:=]\\s*(?:${ID_WITH_DIGIT}|${ID_DOTTED})`,
+      `(?:加|联系|私)(?:我|俺)(?:的|下|一下)*\\s*${WX_SHORT}${SEP}${ID_ANY}`,
+      `(?:加|\\+|联系|咨询|私聊?|找)(?:我|个|一下|下|的)*\\s*${WX}${SEP}${ID_WITH_DIGIT}`,
       `${WX_SLANG}${SEP}${ID_ANY}`,
       `(?:加|\\+)v${SEP}${ID_WITH_DIGIT}`,
       `(?:加|\\+)(?:我|个|下|一下)*(?:的)?(?:${WX}|${WX_SLANG})(?:好友|私聊|详聊|聊|领取?|咨询|进群|拉你)`,
@@ -89,15 +106,34 @@ const RULES: readonly Rule[] = [
     category: "个人信息",
     pattern: words(
       "(?<![\\d.])1[3-9]\\d(?:[\\s-]?\\d{4}){2}(?![\\d.])",
+      // 3-4-4、3-3-5、3-5-3，用任意符号隔开；以及逐个数字用同一种符号隔开
+      `(?<![\\d.])1[3-9]\\d(?:${PHONE_SEP}\\d{4}${PHONE_SEP}\\d{4}|${PHONE_SEP}\\d{3}${PHONE_SEP}\\d{5}|${PHONE_SEP}\\d{5}${PHONE_SEP}\\d{3})(?!\\d|\\.\\d)`,
+      "(?<![\\d.])1([\\s.*_·•~|/\\\\-])[3-9](?:\\1\\d){9}(?!\\d|\\1\\d)",
       "(?<!\\d)[1-9]\\d{5}(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[\\dx](?![\\da-z])",
     ),
   },
 ];
 
+/** 字和字之间隔着标点、表情或换行也直接拦的词。只收隔开以后仍然不会是正常句子的：「色，情」会撞上「红色，情绪」，这类交给 matchObfuscated 标记 */
+const SPLIT_RULES: readonly Rule[] = ([
+  ["色情", ["裸聊", "裸照", "一夜情", "嫖娼", "招嫖", "春药", "迷奸", "福利姬"], ["约炮", "(?![轰弹火兵击台])"]],
+  ["赌博", ["网赌", "百家乐", "时时彩", "六合彩"], ["赌博", "(?![取得弈客主士])"]],
+] as const).map(([category, list, [word, unless]]) => {
+  const split = (w: string): string => [...w].join("[^\\p{L}\\p{N}]{0,3}");
+  return { category, pattern: words(...list.map(split), split(word) + unless) };
+});
+
 /** 命中返回类别名，未命中返回 null */
 export function matchSensitive(text: string): string | null {
   const normalized = normalizeForMatch(text);
-  return RULES.find((r) => r.pattern.test(normalized))?.category ?? null;
+  return [...RULES, ...SPLIT_RULES].find((r) => r.pattern.test(normalized))?.category ?? null;
+}
+
+/** 汉字之间夹着表情、符号来躲词表：去掉以后才命中。可能误伤，所以只用来标记，不拦截。逗号、句号、引号、括号这些正常标点不去 */
+export function matchObfuscated(text: string): boolean {
+  const normalized = normalizeForMatch(text);
+  const squeezed = normalized.replace(/(?<=\p{Script=Han})(?:(?![，。、；：！？,.;:!?…—"'“”‘’「」『』（）()《》<>【】[\]\n])[\p{S}\p{P}\p{Extended_Pictographic} ]){1,8}(?=\p{Script=Han})/gu, "");
+  return squeezed !== normalized && RULES.some((r) => r.pattern.test(squeezed));
 }
 
 /** 摘录里命中处前后各留几个字 */
@@ -109,7 +145,7 @@ const EXCERPT_SIDE = 12;
  */
 export function blockedExcerpt(text: string): string | null {
   const normalized = normalizeForMatch(text);
-  for (const { category, pattern } of RULES) {
+  for (const { category, pattern } of [...RULES, ...SPLIT_RULES]) {
     const hit = pattern.exec(normalized);
     if (!hit) continue;
     if (category === "个人信息") return null;
@@ -121,26 +157,28 @@ export function blockedExcerpt(text: string): string | null {
   return null;
 }
 
-// 和拉丁字母长得一样的西里尔、希腊字母，以及常见的符号替代，只用于检查保留名
-const LOOKALIKES: Record<string, string> = {
-  а: "a", α: "a", ɑ: "a", "@": "a", е: "e", ε: "e", о: "o", ο: "o", с: "c", ϲ: "c", ԁ: "d", і: "i", ι: "i", ı: "i", "!": "i", "|": "l", ӏ: "l",
-  м: "m", п: "n", ո: "n", г: "r", т: "t", τ: "t", ғ: "f",
-};
+/** 常见的符号替代，只用于检查保留名 */
+const LOOKALIKE_SYMBOLS: Record<string, string> = { "@": "a", "!": "i", "|": "l" };
 
 const RESERVED = /运营|運營|管理[员員组組者]|超管|站[长長]|版[主务務]|官方|已删除|[a4]dm[i1l]n(?!ton)|m[o0]d[e3]rat[o0]r|[o0]ff[i1l]c[i1l]a[l1i]|^mods?$/u;
 
-/** 冒充运营的署名或昵称。先去掉声调、空格和符号，再认形近字和数字替代，「版.主」「аdm1n」都算 */
+/** 冒充运营的署名或昵称。先去掉空格和符号，再认形近字和数字替代，「版.主」「аdm1n」都算 */
 export function isReservedName(name: string): boolean {
   const folded = normalizeForMatch(name)
-    .replace(/./gu, (c) => LOOKALIKES[c] ?? c)
-    .normalize("NFKD")
+    .replace(/[@!|]/g, (c) => LOOKALIKE_SYMBOLS[c]!)
     .replace(/[^\p{L}\p{N}]/gu, "");
   return RESERVED.test(folded);
 }
 
-/** 数网页链接。只认 http(s):// 和 www.，不猜裸域名，否则 socket.io、README.md 都会被当成链接 */
+/** 点了会打开 App 的地址。postgres://、redis:// 这类开发用的不算 */
+const APP_SCHEMES = "(?:tg|weixin|wechat|wxp|alipays?|taobao|tbopen|snssdk\\d*|mqq[a-z]*|whatsapp|line|viber|intent|itms[a-z-]*|market|ftp|thunder|ed2k)";
+/** 省略协议的 //域名/路径。要有路径，不然「//socket.io」这样的代码注释也算 */
+const RELATIVE_URL = "(?<![\\p{L}\\p{N}:/\\\\])//(?=(?:[\\p{L}\\p{N}_-]+\\.)+[a-z][a-z0-9-]*\\.?(?::\\d+)?[/?#])";
+const LINK_START = new RegExp(`https?:[/\\\\]+(?:www\\.)?|(?<![a-z0-9@])www\\.(?=[a-z0-9])|(?<![a-z0-9])${APP_SCHEMES}://(?=\\S)|${RELATIVE_URL}|(?<=\\]\\(\\s*<?)//(?=\\S)`, "gu");
+
+/** 数网页链接。只认 http(s)://、www.、//域名/路径 和打开 App 的地址，不猜裸域名，否则 socket.io、README.md 都会被当成链接 */
 export function countLinks(text: string): number {
-  return normalizeForMatch(text).match(/https?:\/\/|(?<![a-z0-9/.@-])www\.[a-z0-9]/g)?.length ?? 0;
+  return normalizeForMatch(text).match(LINK_START)?.length ?? 0;
 }
 
 // 看不出去向的短链，以及网盘和文件下载站。有意只收常见的：不含站内分享用的 b23.tv、xhslink.com 之类，也不含常用来放文档的 Google Drive、Dropbox、OneDrive
@@ -152,11 +190,11 @@ const BLOCKED_HOSTS: readonly string[] = [
 /** 蓝奏云的域名一直在换后缀字母 */
 const BLOCKED_PATTERN = `(?:${BLOCKED_HOSTS.map((host) => host.replaceAll(".", "\\.")).join("|")}|lanzou[a-z]?\\.com)`;
 const BLOCKED_HOST = new RegExp(`(?:^|\\.)${BLOCKED_PATTERN}$`);
-/** 名单很小，所以不带 http:// 的也认，但后面要跟着路径，只提到名字（「bit.ly 是什么」）不算 */
-const BLOCKED_BARE = `(?<![a-z0-9@/._-])(?:[a-z0-9-]+\\.)*${BLOCKED_PATTERN}(?::\\d+)?/(?=[a-z0-9])`;
+/** 名单很小，所以不带 http:// 的也认，但后面要跟着路径，只提到名字（「bit.ly 是什么」）不算。前面有符号也认，但 my-bit.ly 是别的域名 */
+const BLOCKED_BARE = `(?<![a-z0-9@]|[a-z0-9][-_.]{1,8})(?:[a-z0-9-]+\\.)*${BLOCKED_PATTERN}\\.?(?::\\d+)?/(?=[^\\s\\p{Script=Han}<>"'\`「」『』【】（），。！？；：、…])`;
 
 /** 有短链、网盘或下载站的链接 */
-export const hasBlockedLink = (text: string): boolean => new RegExp(BLOCKED_BARE, "iu").test(normalizeForMatch(text).replace(/https?:\/\//g, " "));
+export const hasBlockedLink = (text: string): boolean => new RegExp(BLOCKED_BARE, "iu").test(normalizeForMatch(text).replace(/https?:[/\\]+/g, " "));
 
 /** 不许带链接的地方用：普通链接和名单里省略了 http:// 的都算 */
 export const hasLink = (text: string): boolean => countLinks(text) > 0 || hasBlockedLink(text);
@@ -169,10 +207,13 @@ export const BLOCKED_IMAGE = "【短链或下载站外链图片已折叠】";
 const URL_CHARS = "[^\\s\\p{Script=Han}<>\"'`「」『』【】（），。！？；：、…]*";
 // 域名里可以有汉字，所以按「标签.标签」认；带 @ 的和认不出域名的，一直取到空白为止，宁可多折几个字
 const URL_IN_TEXT = new RegExp(
-  `https?:\\/\\/(?:(?![^\\s/]*@)(?:[\\p{L}\\p{N}_-]+\\.)+[a-z0-9-]+(?:\\.(?=[/:?#]))?(?::\\d+)?(?:[/?#\\\\]${URL_CHARS})?|\\S*)|(?<![a-z0-9/.@-])www\\.(?=[a-z0-9])${URL_CHARS}|${BLOCKED_BARE}${URL_CHARS}`, "giu");
+  `https?:[/\\\\]+(?:(?![^\\s/]*@)(?:[\\p{L}\\p{N}_-]+\\.)+[a-z0-9-]+(?:\\.(?=[/:?#]))?(?::\\d+)?(?:[/?#\\\\]${URL_CHARS})?|\\S*)|(?<![a-z0-9@])www\\.(?=[a-z0-9])${URL_CHARS}`
+  + `|(?<![a-z0-9])${APP_SCHEMES}://${URL_CHARS}|${RELATIVE_URL}${URL_CHARS}|${BLOCKED_BARE}${URL_CHARS}`, "giu");
 // 网址后面要么直接是右括号，要么先有空白或 >，两段字符不重叠，没有右括号时才不会反复回溯
 /** Markdown 的链接和图片。省略协议的 //host 也算，有的客户端会照样去加载 */
 const MARKDOWN_LINK = /(!?)\[([^\]\n]*)\]\(\s*<?((?:(?:https?:)?\/\/|www\.)[^\s)>]*)(?:(?:[^\S\n]|>)[^)\n]*)?\)/giu;
+/** 文字里还套着方括号的 [a[b]](网址)，上面那条认不出，只看后半截 */
+const MARKDOWN_TAIL = /\]\(\s*<?((?:(?:https?:)?[/\\]{2}|www\.)[^\s)>]*)(?:(?:[^\S\n]|>)[^)\n]*)?\)/giu;
 const IMAGE_URL = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#]|$)/i;
 
 function parseLink(url: string): URL | null {
@@ -198,6 +239,7 @@ export function foldLinks(text: string, site: string, scope: "all" | "blocked" =
     };
     const folded = source
       .replace(MARKDOWN_LINK, (all: string, bang: string, label: string, url: string) => (isKept(url) ? all.replace(`(${url}`, () => `(${hold(url)}`) : `${label}${fold(url, bang === "!")}`))
+      .replace(MARKDOWN_TAIL, (all: string, url: string) => (isKept(url) ? all.replace(url, () => hold(url)) : `]${fold(url, false)}`))
       .replace(URL_IN_TEXT, (all: string) => {
         const url = all.replace(/[),.!?;:\]]+$/, "") || all;
         return (isKept(url) ? hold(url) : fold(url, false)) + all.slice(url.length);
@@ -211,9 +253,9 @@ export function foldLinks(text: string, site: string, scope: "all" | "blocked" =
     return { clean: !hasLink(folded), links, text: restored };
   };
   const first = attempt(text);
-  // 全角字母、零宽字符拼出来的链接，要先还原成普通写法才认得出
+  // 全角字母、零宽字符、叠加音标拼出来的链接，要先还原成普通写法才认得出
   if (first.clean) return { text: first.text, links: first.links };
-  const second = attempt(text.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, ""));
+  const second = attempt(plain(text));
   // 还原会改动全文的标点，老账号的帖子只有真的多折出了链接才用
   const { text: folded, links } = scope === "blocked" && second.links.length <= first.links.length ? first : second;
   return { text: folded, links };

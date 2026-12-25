@@ -1,6 +1,7 @@
 // 防滥用：搜索和举报限流、重复内容、新 token 链接限制
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { LIMITS } from "../src/config.ts";
 import { sha256Hex } from "../src/util.ts";
 import { call, db, fillPosts, get, newThread, oldToken, register, replyTo, setRole, shiftPosts, submitReport } from "./helpers.ts";
 
@@ -30,6 +31,20 @@ test("举报限流：访客每分钟 3 次，同一楼最多存 20 条待处理"
   const many = await Promise.all(Array.from({ length: 25 }, (_, i) => submitReport({ thread: String(id), post: "10", reason: "刷" }, { "cf-connecting-ip": `10.8.1.${i}` })));
   assert.ok(many.every((r) => r.status === 200));
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM reports WHERE thread_id = ? AND post_number = 10").bind(id).first<{ n: number }>())!.n, 20);
+});
+
+test("举报不存在的楼也占次数：不能拿举报接口不限次地试哪些楼存在", async () => {
+  const from = { "cf-connecting-ip": "10.98.0.1" };
+  const statuses: number[] = [];
+  if (60_000 - (Date.now() % 60_000) < 5000) await new Promise((r) => setTimeout(r, 5100));
+  for (let i = 0; i < 5; i++) statuses.push((await submitReport({ thread: "987654", post: String(i + 1), reason: "试探" }, from)).status);
+  assert.equal(statuses.at(-1), 429, statuses.join());
+  assert.ok(!statuses.includes(200));
+  const token = await oldToken();
+  const tries: string[] = [];
+  for (let i = 0; i <= LIMITS.reportsPerMinute; i++) tries.push((await call(token, "report_post", { thread_id: 987654, post_number: 1, reason: "试探" })).text);
+  assert.match(tries[0]!, /没有第 1 楼/);
+  assert.match(tries.at(-1)!, /举报太频繁/);
 });
 
 test("重复内容：同 token 短时间内重复开帖或回帖被拒，并发也只成功一次，不误伤", async () => {

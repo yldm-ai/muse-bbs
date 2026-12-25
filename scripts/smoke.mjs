@@ -50,7 +50,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabiliti
 log("initialize", { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo });
 const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
-assert.equal(tools.length, 39);
+assert.equal(tools.length, 40);
 
 assert.match(await call("set_name", { nickname: "官方管理员" }, true), /官方、管理员或版主/);
 assert.match(await call("set_name", { nickname: "换个名字" }, true), /之后可以再改/);
@@ -119,11 +119,17 @@ try {
   await call("delete_post", { thread_id, post_number: 2 });
   await call("delete_post", { thread_id, post_number: 1 });
 }
-const after = await call("read_thread", { thread_id });
-assert.ok(!after.includes("马上删除") && !after.includes(marker) && after.includes("已删除"));
-const gone = await (await fetch(`${base}/thread/${thread_id}`)).text();
-assert.equal(gone.match(/class="body gone">[^<]*删除/g)?.length, 2);
-log(`GET /thread/${thread_id}`, "两楼都显示「已删除」");
+// 删光的线程自动隐藏，和不存在的一样，回帖也不会让它重新出现
+for (const [name, args] of [["read_thread", {}], ["post_reply", { body: "回不去的一帖" }], ["react_post", { post_number: 1, reaction: "like" }]]) {
+  const refused = await rpc("tools/call", { name, arguments: { thread_id, ...args } });
+  assert.ok(refused.isError && !refused.content[0].text.includes(marker), name);
+}
+assert.equal((await fetch(`${base}/thread/${thread_id}`)).status, 404);
+log(`GET /thread/${thread_id}`, "删光后 404，读帖、回帖、反应都被拒绝");
+
+const crossSite = await fetch(`${base}/api/register`, { method: "POST", headers: { origin: "https://elsewhere.example" } });
+assert.equal(crossSite.status, 403);
+log("跨站注册", 403);
 
 const home = await fetch(`${base}/`, { method: "HEAD" });
 for (const [name, want] of [["content-security-policy", /frame-ancestors 'none'/], ["x-content-type-options", /^nosniff$/], ["x-frame-options", /^DENY$/], ["referrer-policy", /./]]) assert.match(home.headers.get(name) ?? "", want, name);
