@@ -7,9 +7,9 @@
   Content-Security-Policy: frame-ancestors 'none'
 /room-app/nsgo.json
   Cache-Control: no-cache
-/room-app/app.0edc70bac1.wasm
+/room-app/app.6763dd5075.wasm
   Cache-Control: public, max-age=31536000, immutable
-/room-app/app.0edc70bac1.wasm.gzip
+/room-app/app.6763dd5075.wasm.gzip
   Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/gzip
 /room-app/wasm_exec.0c949f4996.js

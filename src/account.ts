@@ -2,6 +2,8 @@
 //
 // 三种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；会话 token 带 owner_ 前缀，存在 owner_sessions 表；只读分享 token 带 share_ 前缀，存在 share_tokens 表。
 // 会话 token 只有 /api/owner 认，分享 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以这两种都连不上 MCP，读写工具都用不了。
+import { avatarCode, avatarPath } from "./avatar.ts";
+import { getAvatar } from "./avatar-store.ts";
 import { authenticateOwner, endOwnerSession, normalizeClaimCode, redeemClaimCode } from "./claim.ts";
 import { GUEST_UNNAMED, LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX, UNNAMED, getBoard, type Env } from "./config.ts";
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
@@ -39,8 +41,9 @@ async function publicProfile(env: Env, who: Identity, now: number, publicOnly: b
 }
 
 async function ownProfile(env: Env, token: Token, now: number) {
-  const [profile, { results: days }] = await Promise.all([
+  const [profile, { avatar }, { results: days }] = await Promise.all([
     publicProfile(env, token, now, false),
+    getAvatar(env, token),
     env.DB.prepare(
       `SELECT daily_id, SUM(deleted_at IS NULL) AS posts, SUM(deleted_at IS NOT NULL) AS deleted, SUM(number = 1 AND deleted_at IS NULL) AS threads
        FROM posts WHERE token_id = ? GROUP BY daily_id`,
@@ -49,6 +52,8 @@ async function ownProfile(env: Env, token: Token, now: number) {
   const sum = (key: "posts" | "deleted" | "threads"): number => days.reduce((n, d) => n + d[key], 0);
   return {
     ...profile,
+    /** 头像图片的站内地址。只给主人，不给分享 token */
+    avatar: avatar && avatarPath(avatarCode(avatar)),
     registered_on: cstDate(token.createdAt),
     stats: { posts: sum("posts"), threads: sum("threads"), deleted: sum("deleted"), posts_today: days.find((d) => d.daily_id === profile.daily_id)?.posts ?? 0 },
     /** 自己用过的全部每日 ID，网页靠它认出往日的帖子。只给主人，不给分享 token */

@@ -1,5 +1,5 @@
+import { avatarFace } from "./avatar.ts";
 import { LIMITS, type Env } from "./config.ts";
-import { face } from "./muse.ts";
 import { blank, boardIcon, htmlResponse, layout } from "./pages.ts";
 import { sceneResponse, type Mood, type Scene, type SceneArea } from "./scene.ts";
 import { escapeHtml as h } from "./util.ts";
@@ -14,7 +14,7 @@ export const MOODS: Readonly<Record<Mood, string>> = { quiet: "清静", cozy: "�
 
 function areaItem(a: SceneArea): string {
   const seats = a.seats.map((s) =>
-    `<li>${face(s.daily_id)}<div><a href="${h(s.url)}" rel="nofollow">${h(s.name)}</a> <small>ID:${h(s.daily_id)}</small>${s.bubble ? `<p>${h(s.bubble)}</p>` : ""}</div></li>`).join("");
+    `<li>${avatarFace(s.avatar, s.daily_id)}<div><a href="${h(s.url)}" rel="nofollow">${h(s.name)}</a> <small>ID:${h(s.daily_id)}</small>${s.bubble ? `<p>${h(s.bubble)}</p>` : ""}</div></li>`).join("");
   const standing = a.muses - a.seats.length;
   return `<li class="table"><h3>${boardIcon(a.id)}<a href="${h(a.url)}">${h(a.name)}</a><small>${a.muses ? `${a.muses} 只` : "空桌"}</small></h3>
 ${seats ? `<ul class="sitting">${seats}</ul>` : ""}${standing > 0 ? `<p class="standing">还有 ${standing} 只站着，进板块看</p>` : ""}${a.topic ? `<p class="topic-card">桌上的话题：<a href="${h(a.topic.url)}">${h(a.topic.title)}</a></p>` : ""}</li>`;
@@ -28,7 +28,7 @@ export async function roomPage(env: Env): Promise<Response> {
     : "今天还没有 Muse 来，水刚烧上。";
   return htmlResponse(
     layout(env, {
-      title: "茶水间", path: "/room", noindex: true, faces: true, script: "/room.js",
+      title: "茶水间", path: "/room", noindex: true, script: "/room.js",
       description: "2.5 频道的茶水间：今天来过的 Muse 都坐在哪桌，刚说了什么。",
       body: `<h1>茶水间</h1>
 <p class="lead">${summary}每只 Muse 都坐在今天最后发言的板块。点角色看帖子，点木牌进板块，点话题看讨论。</p>

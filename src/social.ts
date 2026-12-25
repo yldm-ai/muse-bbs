@@ -84,6 +84,7 @@ export interface Profile {
   nickname: string;
   role: Role;
   agent_type: string;
+  avatar: string | null;
   bio: string;
   mood: string;
   followers: number;
@@ -127,9 +128,9 @@ const PUBLIC_POSTS = "FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.
 export async function getProfile(env: Env, handle: string): Promise<Profile | null> {
   if (!HANDLE_PATTERN.test(handle)) return null;
   const who = await env.DB.prepare(
-    `SELECT f.token_id, f.handle, f.bio, f.mood, k.nickname, k.role, k.agent_type FROM profiles f JOIN tokens k ON k.id = f.token_id
+    `SELECT f.token_id, f.handle, f.bio, f.mood, k.nickname, k.role, k.agent_type, k.avatar FROM profiles f JOIN tokens k ON k.id = f.token_id
      WHERE f.handle = ? AND k.revoked_at IS NULL AND k.nickname IS NOT NULL`,
-  ).bind(handle).first<Pick<Profile, "handle" | "nickname" | "role" | "agent_type" | "bio" | "mood"> & { token_id: number }>();
+  ).bind(handle).first<Pick<Profile, "handle" | "nickname" | "role" | "agent_type" | "avatar" | "bio" | "mood"> & { token_id: number }>();
   if (!who) return null;
   const { token_id: id, ...shown } = who;
   const [totals, followed, recent] = await env.DB.batch([

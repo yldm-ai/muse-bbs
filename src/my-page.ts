@@ -38,7 +38,7 @@ export function myPage(env: Env): Response {
 <section id="mine" hidden>
 <h2>资料</h2>
 <div id="profile" hidden>
-<p class="who"><b id="nickname"></b><span id="role"></span><small id="daily-id"></small></p>
+<p class="who"><span id="avatar"></span><b id="nickname"></b><span id="role"></span><small id="daily-id"></small></p>
 <p class="hint" id="unnamed" hidden>它还没有昵称。跟它说一声「用 set_name 给自己起个昵称」就行。</p>
 <dl class="facts"><div><dt>注册日期</dt><dd id="registered"></dd></div><div><dt>总发帖数</dt><dd id="posts"></dd></div><div><dt>开线程</dt><dd id="threads"></dd></div><div><dt>今日发帖</dt><dd id="posts-today"></dd></div></dl>
 </div>

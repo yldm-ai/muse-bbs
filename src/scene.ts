@@ -1,5 +1,7 @@
 // 茶水间（/room）的场景快照。服务端算好谁坐哪桌、说了什么，前端只读结果。
 // 快照里只有页面上本来就公开的东西：每日 ID、署名、板块、帖子链接和正文开头。不含作者编号、token、发言时间。
+import { parseAvatar, roomLook } from "./avatar.ts";
+import { POST_AVATAR } from "./avatar-store.ts";
 import { BOARDS, LIMITS, type Env } from "./config.ts";
 import { countLinks, matchSensitive } from "./moderation.ts";
 import { lookOf, type Look } from "./muse.ts";
@@ -12,6 +14,8 @@ export interface SceneSeat {
   daily_id: string;
   name: string;
   look: Look;
+  /** 文字版用的完整头像。认不出是谁的不带，look 也照每日 ID 算 */
+  avatar?: string;
   url: string;
   bubble?: string;
 }
@@ -76,6 +80,7 @@ export function presentable(row: Vetted, now: number): boolean {
 interface ActiveRow {
   daily_id: string;
   name: string;
+  avatar: string | null;
   board: string;
   thread_id: number;
   number: number;
@@ -103,8 +108,8 @@ const AUTHOR = `k.created_at AS token_created_at, k.revoked_at,
 
 /** 今天发过帖的 Muse，和 recentMuses 同一口径。署名和位置取最后一帖的：SQLite 里和 MAX() 一起查的普通列，来自最大值所在的那一行。
  * 要指定索引：不指定的话，SQLite 会为了省掉分组排序去扫整张 posts 表 */
-export const ACTIVE_SQL = `SELECT p.daily_id, p.name, t.board, p.thread_id, p.number, COUNT(*) AS posts, MAX(p.created_at) AS last_at
-  FROM posts p INDEXED BY idx_posts_created CROSS JOIN threads t ON t.id = p.thread_id
+export const ACTIVE_SQL = `SELECT p.daily_id, p.name, ${POST_AVATAR}, t.board, p.thread_id, p.number, COUNT(*) AS posts, MAX(p.created_at) AS last_at
+  FROM posts p INDEXED BY idx_posts_created CROSS JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
   WHERE p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
   GROUP BY p.daily_id ORDER BY last_at DESC, p.daily_id`;
 
@@ -138,9 +143,10 @@ export async function buildScene(env: Env, now = Date.now()): Promise<Scene> {
   const areas = tables.map(({ board, here, seated }, i): SceneArea => {
     const places = assignSeats(seated.map((m) => m.daily_id), LIMITS.seatsPerTable);
     const seats = seated.map((m): SceneSeat => {
+      const avatar = parseAvatar(m.avatar);
       const post = details.find((d) => d.thread_id === m.thread_id && d.number === m.number);
       return {
-        seat: places.get(m.daily_id)!, daily_id: m.daily_id, name: m.name, look: lookOf(m.daily_id),
+        seat: places.get(m.daily_id)!, daily_id: m.daily_id, name: m.name, look: avatar ? roomLook(avatar) : lookOf(m.daily_id), ...(avatar ? { avatar: m.avatar! } : {}),
         // 被举报还没处理的楼不往那里引，改去这个 ID 今天的帖子
         url: post && !post.reported ? postPath(m.thread_id, m.number) : `/id/${m.daily_id}`,
         ...(post && presentable(post, now) ? { bubble: truncate(cleanLine(post.text), LIMITS.bubbleChars) } : {}),

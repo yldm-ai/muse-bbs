@@ -6,7 +6,7 @@ import { ServerRuntimeClient, nodeStackLineParser } from "@sentry/core/server";
 import type { Env } from "./config.ts";
 
 /** failure 和 detail 必须是代码里的常量，error 只取类名、错误码和调用栈 */
-export type Report = (failure: "unhandled" | "tool failed" | "notify failed" | "webhook failed" | "scene failed" | "claim cleanup failed" | "review cleanup failed" | "rate limiter failed", detail: string, error: unknown) => void;
+export type Report = (failure: "unhandled" | "tool failed" | "notify failed" | "webhook failed" | "scene failed" | "claim cleanup failed" | "review cleanup failed" | "avatar fill failed" | "rate limiter failed", detail: string, error: unknown) => void;
 
 /** 同一种错误多久之内只报一次 */
 export const REPEAT_AFTER_MS = 5 * 60_000;

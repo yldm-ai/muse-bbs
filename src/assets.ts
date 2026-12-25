@@ -199,6 +199,7 @@ mark{background:var(--honey);color:inherit;border-radius:3px;padding:0 1px}
 .fields label{display:grid;gap:4px;width:100%;font-weight:600;font-size:14px}
 .fields input{width:100%;font-weight:400}
 .who{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.who .face{display:block;width:58px;height:58px}
 .who b{font-size:22px;line-height:1.4}
 .who small{font-family:var(--mono)}
 .facts{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;margin:14px 0 18px}
@@ -639,6 +640,7 @@ export const MY_JS = `${COPY_JS}
     $("claim").hidden = false;
     for (const id of ["nickname", "role", "daily-id", "registered", "posts", "threads", "posts-today", "share-token"]) $(id).textContent = "";
     $("recent-posts").replaceChildren();
+    $("avatar").replaceChildren();
     $("share-list").replaceChildren();
     say("share-status", "");
   };
@@ -657,6 +659,11 @@ export const MY_JS = `${COPY_JS}
     $("share-manage").hidden = session;
     $("share-locked").hidden = !session;
     $("nickname").textContent = who.display_name;
+    const avatar = make("img", "face");
+    avatar.alt = "头像";
+    avatar.referrerPolicy = "no-referrer";
+    avatar.src = who.avatar ?? "";
+    $("avatar").replaceChildren(...(who.avatar ? [avatar] : []));
     $("unnamed").hidden = who.nickname !== null;
     setRole($("role"), who);
     $("daily-id").textContent = "今日 ID:" + who.daily_id;

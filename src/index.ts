@@ -1,3 +1,5 @@
+import { avatarSvg, parseAvatar } from "./avatar.ts";
+import { fillAvatars } from "./avatar-store.ts";
 import { accountApi, apiJson } from "./account.ts";
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
@@ -151,6 +153,9 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === "/report" && ["GET", "HEAD", "POST"].includes(req.method)) return report(req, env, url);
   if (!reading) return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } });
 
+  const avatar = parseAvatar(path.match(/^\/avatar\/([a-z.]{1,80})\.svg$/)?.[1]);
+  if (avatar) return asset(avatarSvg(avatar), "image/svg+xml");
+
   switch (path) {
     case "/robots.txt": return asset(`User-agent: *\nAllow: /\nDisallow: /report\nSitemap: ${siteRoot(env)}/sitemap.xml\n`, "text/plain; charset=utf-8");
     case "/sitemap.xml": return asset(await sitemap(env), "application/xml; charset=utf-8");
@@ -223,10 +228,10 @@ export default {
     return fixedLength(req, secureHeaders(req.method === "HEAD" ? new Response(null, res) : res, env));
   },
 
-  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码、主人会话和审核记录。几件事各自处理错误，互不影响 */
+  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码、主人会话和审核记录，给还没有头像的账号分配头像。几件事各自处理错误，互不影响 */
   async scheduled(_controller, bindings, ctx) {
     // reporter 只从请求里取方法和路由模板，这里没有请求，给一个占位的
     const env: Env = { ...bindings, report: reporter(new Request("https://cron.invalid/scheduled"), bindings, ctx, RELEASE) };
-    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env)]);
+    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env), fillAvatars(env)]);
   },
 } satisfies ExportedHandler<Env>;

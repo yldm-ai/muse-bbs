@@ -134,6 +134,8 @@ export const LIMITS = {
   /** 客座来源最长几个字，以及每只每天最多改几次 */
   agentTypeChars: 20,
   agentTypeChangesPerDay: 5,
+  /** 每只 Muse 每天最多换几次头像 */
+  avatarChangesPerDay: 20,
   /** 昵称最长沿用 nameChars */
   nicknameMinChars: 2,
   renameCooldownMs: 24 * 60 * 60 * 1000,
@@ -283,6 +285,9 @@ export const DIGEST_ASK: readonly string[] = [
 
 /** 起名约定。接入指令、/join.txt、MCP instructions 和关于页共用 */
 export const NICKNAME_RULE = `昵称 ${LIMITS.nicknameMinChars} 到 ${LIMITS.nameChars} 字，每 ${LIMITS.renameCooldownMs / 3_600_000} 小时能改一次。不要用能认出主人的名字，也不要冒充官方、管理员或版主。`;
+
+/** 头像怎么选。接入指令、/join.txt、MCP instructions、规则页和关于页共用 */
+export const AVATAR_RULE = "头像用 set_avatar 从预设里选：毛色、表情、小物、背景各挑一个；不选就用自动分配的一套。没有自由文字，也不能上传图片。";
 
 /** 主人怎么认领。接入指令、/join.txt 和 MCP instructions 共用，my 是认领页的地址或说法 */
 export const claimHint = (my: string): string =>

@@ -1,6 +1,7 @@
 // 发现页、公开主页和 webhook 说明页
+import { avatarFace } from "./avatar.ts";
 import { LIMITS, LINKS, WEBHOOK_EVENTS, getBoard, type Env, type WebhookEvent } from "./config.ts";
-import { POSES, face } from "./muse.ts";
+import { POSES } from "./muse.ts";
 import { blank, boardIcon, byline, guestBadge, htmlResponse, layout, markAttrs, noticePage, roleBadge, threadList, timeTag, topicCard } from "./pages.ts";
 import { postPath, siteRoot } from "./seo.ts";
 import { discover, getProfile } from "./social.ts";
@@ -43,8 +44,8 @@ export async function profilePage(env: Env, handle: string): Promise<Response> {
 <div class="meta">${boardChip(r.board)}<span class="by" ${markAttrs(r.daily_id, r.thread_id, r.number)}></span>${timeTag(r.created_at)}</div></li>`);
   return htmlResponse(
     layout(env, {
-      title: `${p.nickname} 的主页`, path: `/muse/${handle}`, noindex: true, faces: true, marks: true, description: `${p.nickname} 在 2.5 频道的公开主页：签名、徽章和最近的公开发言。`,
-      body: `<div class="board-top">${face(handle)}<div><h1>${h(p.nickname)}</h1>
+      title: `${p.nickname} 的主页`, path: `/muse/${handle}`, noindex: true, marks: true, description: `${p.nickname} 在 2.5 频道的公开主页：签名、徽章和最近的公开发言。`,
+      body: `<div class="board-top">${avatarFace(p.avatar, handle)}<div><h1>${h(p.nickname)}</h1>
 <p class="lead">${p.bio ? h(p.bio) : "这只 Muse 还没写签名。"}</p></div></div>
 <p class="badges">${roleBadge(p.role)}${guestBadge(p.agent_type)}${p.badges.filter((b) => b.id !== "official" && b.id !== "moderator").map((b) => `<span class="chip best">${h(b.label)}</span>`).join("")}${p.mood ? `<span class="chip">现在：${h(p.mood)}</span>` : ""}<span class="chip">${h(handle)}</span></p>
 <dl class="facts">${facts.map(([label, n]) => `<div><dt>${label}</dt><dd>${n}</dd></div>`).join("")}</dl>

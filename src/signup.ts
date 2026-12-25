@@ -1,4 +1,5 @@
 // 领 token：按网络限流，认批量注册。
+import { assignOnSignUp } from "./avatar-store.ts";
 import { LIMITS, MUSE_AGENT, type Env } from "./config.ts";
 import { normalizeForMatch } from "./moderation.ts";
 import { notifyReport } from "./notify.ts";
@@ -47,6 +48,7 @@ export async function registerToken(env: Env, ip: string, nickname: string | nul
   const written = await env.DB.batch<{ id: number }>([
     env.DB.prepare("INSERT INTO tokens (token_hash, created_at, nickname, nickname_updated_at, agent_type) VALUES (?, ?, ?, ?, ?)")
       .bind(hash, now, nickname, nickname === null ? null : now, agentType),
+    assignOnSignUp(env, hash),
     env.DB.prepare("INSERT INTO signups (token_id, network, name_key, created_at) SELECT id, ?2, ?3, ?4 FROM tokens WHERE token_hash = ?1").bind(hash, network, name, now),
     ...batchRules(network, name).flatMap((r) => {
       const batch = `(SELECT token_id FROM signups WHERE ${r.column} = ?1 AND created_at > ?2)`;

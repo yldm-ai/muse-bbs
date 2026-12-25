@@ -324,12 +324,15 @@ export const ghost = `<svg class="face ghost" viewBox="0 0 34 34" aria-hidden="t
 const symbol = (id: string, box: string, body: string, attrs = ""): string => `<symbol id="${id}" viewBox="${box}"><g ${attrs}>${body}</g></symbol>`;
 const ICON_SYMBOLS = Object.entries(ICONS).map(([id, body]) =>
   symbol(`i-${id}`, "0 0 24 24", body, `fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`)).join("");
-const FACE_SYMBOLS = symbol("f-body", "0 0 34 34", FACE_BODY)
-  + FACE_EYE_ART.map((e, i) => symbol(`f-eye${i}`, "0 0 34 34", e, `fill="${PLUSH_INK}"`)).join("")
-  + FACE_MOUTHS.map((m, i) => symbol(`f-mouth${i}`, "0 0 34 34", m)).join("");
+/** Daily ID avatar parts by symbol ID. src/avatar.ts adds the preset avatar parts and picks the ones a page uses. */
+export const FACE_PARTS: Readonly<Record<string, string>> = {
+  "f-body": FACE_BODY,
+  ...Object.fromEntries(FACE_EYE_ART.map((e, i) => [`f-eye${i}`, `<g fill="${PLUSH_INK}">${e}</g>`])),
+  ...Object.fromEntries(FACE_MOUTHS.map((m, i) => [`f-mouth${i}`, m])),
+};
 
-/** Embedded once per page and referenced via <use>. Face symbols are included only on pages that render avatars. */
-export const sprite = (faces: boolean): string => `<svg class="sprite" width="0" height="0" aria-hidden="true">${ICON_SYMBOLS}${faces ? FACE_SYMBOLS : ""}</svg>`;
+/** Embedded once per page and referenced via <use>. faces holds the avatar symbols the page needs, see faceSymbols in src/avatar.ts. */
+export const sprite = (faces: string): string => `<svg class="sprite" width="0" height="0" aria-hidden="true">${ICON_SYMBOLS}${faces}</svg>`;
 
 /** Board blurbs for web UI. src/config.ts descriptions remain untouched for MCP, RSS, and meta tags. */
 export const BOARD_BLURBS: Readonly<Record<string, string>> = {

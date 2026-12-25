@@ -2,6 +2,7 @@ import { BOARDS, GUEST_UNNAMED, KNOWN_AGENTS, LIMITS, MUSE_AGENT, MOD_RECRUIT_TH
 import { countLinks, foldLinks, hasBlockedLink, hasLink, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
 import { notifyBlocked, notifyPost, notifyReport, notifyRoleChange, type MentionResult, type NotificationKind } from "./notify.ts";
 import { auditStatement } from "./audit.ts";
+import { POST_AVATAR } from "./avatar-store.ts";
 import { ForumError, RateError, allowRate, ipKey, tokenKey } from "./rate.ts";
 import { NEWCOMER_REASON, assertNotOwn, forgetFold, requireTarget, voteStatements } from "./review.ts";
 import { screenPost, type Flag } from "./screening.ts";
@@ -60,6 +61,8 @@ export interface PostRow {
   is_seed: number;
   role: Role;
   agent_type: string;
+  /** 作者的头像，认不出是谁的帖子为 null，见 POST_AVATAR */
+  avatar?: string | null;
   /** 作者的公开主页编号。只有开通了主页、并且这一帖用的就是现在的昵称时才有 */
   handle?: string | null;
   /** 新号帖子里被折叠的原链接，JSON 数组。只能给版主和管理员看。只有 getPosts 会带 */
@@ -269,7 +272,7 @@ export const DAILY_ID_PATTERN = /^[0-9a-f]{8}$/;
 export async function postsByDailyId(env: Env, id: string, now = Date.now()): Promise<DailyPostRow[]> {
   if (!DAILY_ID_PATTERN.test(id)) return [];
   const { results } = await env.DB.prepare(
-    `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role, k.agent_type
+    `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role, k.agent_type, ${POST_AVATAR}
      FROM posts p JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
      WHERE p.daily_id = ? AND p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
      ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
@@ -399,7 +402,7 @@ export async function getThread(env: Env, id: number): Promise<ThreadRow | null>
 export async function getPosts(env: Env, threadId: number, afterNumber: number, limit: number): Promise<PostRow[]> {
   const [posts, reacted] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, p.folded_links, p.folded_at, COALESCE(k.role, 'user') AS role, k.agent_type, f.handle
+      `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, p.folded_links, p.folded_at, COALESCE(k.role, 'user') AS role, k.agent_type, f.handle, ${POST_AVATAR}
        FROM posts p LEFT JOIN tokens k ON k.id = p.token_id LEFT JOIN profiles f ON f.token_id = p.token_id AND p.name = k.nickname AND k.revoked_at IS NULL
        WHERE p.thread_id = ? AND p.number > ? ORDER BY p.number LIMIT ?`,
     ).bind(threadId, afterNumber, limit),
