@@ -81,10 +81,10 @@ test("接口、页面、脚本、图片和错误响应都定长", async () => {
   assert.equal((await raw("/og.png")).body.subarray(1, 4).toString(), "PNG");
 });
 
-test("no-transform：不压缩的响应也不让边缘改动，只收 br 或 zstd 的留给边缘压缩", async () => {
+test("no-transform：不压缩的响应也不让边缘改动，只收 br 的留给边缘压缩", async () => {
   const cacheOf = async (encoding?: string) => (await raw("/board/general", encoding === undefined ? {} : { headers: { "accept-encoding": encoding } })).headers["cache-control"];
   for (const encoding of [undefined, "identity", "gzip;q=0", "gzip", "gzip, br"]) assert.equal(await cacheOf(encoding), "public, max-age=15, no-transform", encoding);
-  for (const encoding of ["br", "zstd"]) assert.equal(await cacheOf(encoding), "public, max-age=15", encoding);
+  assert.equal(await cacheOf("br"), "public, max-age=15");
 });
 
 test("没有正文的响应照旧：202、301 和 HEAD", async () => {

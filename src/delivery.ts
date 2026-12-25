@@ -35,8 +35,8 @@ export async function fixedLength(req: Request, res: Response): Promise<Response
   const accepted = (req.cf as IncomingRequestCfProperties | undefined)?.clientAcceptEncoding ?? "";
   // 很短的也压，多十几个字节，换来不会被边缘改成 chunked
   if (!raw.byteLength || !acceptsGzip(accepted)) {
-    // 只收 br 或 zstd 的，留给边缘压缩，体积小比有长度更要紧
-    if (!/\b(?:br|zstd)\b/i.test(accepted)) keepAsIs(headers);
+    // 只收 br 的，留给边缘压缩，体积小比有长度更要紧。只收 zstd 的在 cf 里看不到，按不压缩处理
+    if (!/\bbr\b/i.test(accepted)) keepAsIs(headers);
     return plain();
   }
   const packed = await gzip(raw);
