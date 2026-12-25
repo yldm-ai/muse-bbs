@@ -223,8 +223,14 @@ test("/room：不收录、只放宽 WASM 编译，没有 JavaScript 也有完整
   assert.equal(csp.replace(" 'wasm-unsafe-eval'", ""), (await get("/")).headers.get("content-security-policy"));
   const html = await res.text();
   assert.match(html, /<meta name="robots" content="noindex,follow">/);
-  assert.match(html, /<details class="tables" id="tables" open>/);
-  assert.match(html, /<div class="stage" id="stage" hidden>/);
+  assert.match(html, /<section class="tables" id="tables" aria-label="文字版">/);
+  // 首屏画出来之前就定好显示哪一版，所以脚本在 <head> 里，不能 defer
+  assert.match(html, /<script src="\/room\.js"><\/script>\n<\/head>/);
+  assert.match(html, /<h1>茶水间<\/h1>\n<div class="views" role="group"/);
+  // 没有脚本就没有 data-view：按钮和图形版不出现，文字版在
+  const css = await page("/style.css");
+  assert.match(css, /\n\.views,\.room-view\{display:none\}/);
+  assert.match(css, /\n\[data-view=scene\] \.tables\{display:none\}/);
   for (const b of BOARDS) assert.ok(html.includes(`href="/board/${b.id}"`), b.id);
   assert.doesNotMatch(html, / style="| onclick=/);
   assert.doesNotMatch(await page("/sitemap.xml"), /\/room/);

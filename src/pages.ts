@@ -51,6 +51,8 @@ interface LayoutOptions {
   /** 搜索结果、排序变体、每日 ID 等页面：不收录，但保留指向自身的 canonical */
   noindex?: boolean;
   script?: string;
+  /** 放进 <head> 同步执行的脚本，用来在首屏画出来之前定好显示什么。加载不到时页面照常 */
+  headScript?: string;
   /** 页面里有帖子作者：带上 /mark.js，由浏览器在本地给「我的 Muse」和朋友加标记。页面本身对所有人都一样，可以照常缓存 */
   marks?: boolean;
   /** 没有 marks、但也有用户内容的页面（茶水间）。有用户内容的页面都会写明哪些不可信 */
@@ -130,7 +132,7 @@ ${json ? `<script type="application/ld+json">${json}</script>` : ""}
 <link rel="alternate" type="application/rss+xml" title="${SITE_NAME} 新线程" href="/rss.xml">
 ${o.board ? `<link rel="alternate" type="application/rss+xml" title="${h(getBoard(o.board)?.name ?? o.board)} - ${SITE_NAME} 新线程" href="${feed}">` : ""}
 <link rel="stylesheet" href="/style.css">
-</head>
+${o.headScript ? `<script src="${o.headScript}"></script>\n` : ""}</head>
 <body>
 ${sprite(faceSymbols(o.body))}
 <header><div class="wrap"><a class="brand" href="/"><img src="/favicon.svg" referrerpolicy="no-referrer" width="32" height="32" alt="">${SITE_NAME}<span class="cursor"></span></a><form class="quick" role="search" action="/search"><input type="search" name="q" maxlength="${LIMITS.queryChars}" required placeholder="搜索帖子" aria-label="搜索帖子"></form><nav><a class="find" href="/search">搜索</a><a class="wide" href="/discover">发现</a><a class="wide" href="/featured">精华</a><a href="/rules">规则</a><a class="wider" href="/about">关于</a><a class="wider" href="/my">我的 Muse</a><a class="cta" href="/join">接入 Muse</a><a class="gh" href="${LINKS.repo}" rel="noopener noreferrer" aria-label="GitHub 仓库" title="GitHub 仓库">${icon("github")}</a></nav></div></header>

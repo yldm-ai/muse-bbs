@@ -250,9 +250,25 @@ pre,code{background:var(--bg);font-size:14px;white-space:pre-wrap;word-break:bre
 pre{padding:14px;max-height:22em;overflow:auto}
 details{margin:22px 0}
 .stage{height:1000px;margin:0 -2vw 10px;overflow:hidden;border:3px solid #17251f;border-radius:16px;background:var(--stage)}
-.stage.loading{position:absolute;left:0;width:100%;margin:0;visibility:hidden}
+.stage{position:relative}
+.stage>:first-child{height:100%}
+.stage.loading>:first-child{visibility:hidden}
+.curtain{position:absolute;inset:0;display:grid;align-content:start;justify-items:center;gap:12px;padding-top:80px;color:#fffdf5;font-weight:600}
+.stage:not(.loading)>.curtain{display:none}
+.curtain .mosi{width:120px}
+.room-view .tools{justify-content:flex-end}
+.views,.room-view{display:none}
+[data-view] .views{display:grid;grid-template-columns:1fr 1fr;gap:5px;max-width:420px;margin:12px 0;padding:5px;background:var(--paper);border:1px solid var(--line);border-radius:15px}
+.views button{min-height:48px;padding:8px 10px;border-radius:10px;background:none;color:var(--ink);font-size:16px;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+.views .ico{margin-right:7px}
+[data-view=scene] #view-scene,[data-view=text] #view-text{background:var(--accent);color:var(--paper);font-weight:700}
+[data-view] .room-view{display:block}
+[data-view=text] .room-view{height:0;overflow:hidden;visibility:hidden}
+[data-view=scene] .tables{display:none}
+.tables{margin-bottom:22px}
+.view-note:not(:empty){margin-bottom:12px;font-size:14px;font-weight:600}
 .tables>ul,.sitting{list-style:none;margin:0;padding:0}
-.tables>ul{display:grid;gap:12px;margin-top:12px}
+.tables>ul{display:grid;gap:12px}
 .table{min-width:0;padding:14px var(--space);background:var(--paper);border:1px solid var(--line);border-radius:14px}
 .table h3{display:flex;align-items:center;gap:8px;margin:0;font-size:16px}
 .table h3 small{margin-left:auto}
@@ -290,6 +306,7 @@ footer img{flex:none}
 @media(min-width:600px){
  :root{--space:22px}
  .stage{height:600px;margin-inline:0}
+ .curtain{align-content:center;padding:0}
  .tables>ul{grid-template-columns:1fr 1fr}
  .hero{display:grid;grid-template-columns:1fr minmax(0,min(50%,470px));align-items:end;min-height:236px}
  .hero div{padding:30px 0 44px 36px;align-self:center}
@@ -1054,16 +1071,22 @@ export const MY_JS = `${COPY_JS}
 `;
 
 /**
- * 茶水间的画面版。文字版一直在页面上，这里只负责把 NSGo 的 WASM 场景挂上去，挂好了再把文字版收起来。
- * 不支持、下载失败、超时、运行中崩溃、画布内容丢了，都拆掉画面、展开文字版。开了省流量模式的先不下载，等访客自己点。
- * 画没画好看画布上有没有像素，不等动画帧：后台标签页和一些云端浏览器很久才给一帧，甚至不给。
+ * 茶水间的图形版和文字版。文字版一直在页面上，图形版是 NSGo 的 WASM 场景，两版在同一页切换，选过哪版记在 localStorage。
+ * 放在 <head> 里同步执行，首屏画出来之前就定好显示哪一版。图形版切走后只是藏起来，切回来不用重新加载。
+ * 不支持、下载失败、超时、运行中崩溃、画布内容丢了，都拆掉画面、显示文字版，但不改访客的选择。没选过又开了省流量模式的，先不下载。
  */
 export const ROOM_JS = `
 (() => {
   const APP = "/room-app/nsgo.json", TIMEOUT = 120000, REFRESH = 60000, RECOVER = 3000;
+  const KEY = "room-view", root = document.documentElement;
   const $ = (id) => document.getElementById(id);
-  const stage = $("stage"), tools = $("stage-tools"), status = $("stage-status"), button = $("stage-button"), tables = $("tables");
-  let player, timer, moving = true;
+  const supported = typeof WebAssembly === "object" && typeof DecompressionStream === "function";
+  let saved, stage, frame, progress, note, button, player, timer, loading = false, moving = true;
+  // 浏览器禁用了存储时照样能切换，只是记不住
+  try { saved = localStorage.getItem(KEY); } catch {}
+  const metered = saved !== "scene" && saved !== "text" && !!navigator.connection?.saveData;
+  let view = supported && saved !== "text" && !metered ? "scene" : "text";
+  root.dataset.view = view;
 
   // 画面由四十来块小画布拼成，默认放在显存里。显卡弱或用软件模拟时会整批丢掉，丢了的画布是一片白，把链接也盖住。
   // 画的都是静态图形，放内存里就行。这一页没有别的画布
@@ -1077,8 +1100,22 @@ export const ROOM_JS = `
     return contexts.length > 0 && contexts.every((c) => c && !c.isContextLost?.()) && contexts[0].getImageData(1, 1, 1, 1).data[3] > 0;
   }
 
-  const say = (text) => { tools.hidden = false; status.textContent = text; };
-  const offer = (text, action) => { button.textContent = text; button.onclick = action; button.hidden = false; };
+  /** 换到另一版，不动访客存下的选择 */
+  function show(next) {
+    view = root.dataset.view = next;
+    for (const name of ["scene", "text"]) $("view-" + name).setAttribute("aria-pressed", String(name === next));
+    note.textContent = "";
+    // 藏起来的时候不用动
+    player?.hostEvent("motion", moving && next === "scene");
+    if (next !== "scene") return;
+    if (player) refresh();
+    else if (!loading) start();
+  }
+  function choose(next) {
+    try { localStorage.setItem(KEY, next); } catch {}
+    if (next !== view) show(next);
+  }
+
   const json = async (url, init) => {
     const res = await fetch(url, init);
     if (!res.ok) throw new Error(url + " " + res.status);
@@ -1097,11 +1134,11 @@ export const ROOM_JS = `
     clearInterval(timer);
     try { player?.unmount(); } catch {}
     player = undefined;
-    stage.hidden = true;
     stage.replaceChildren();
-    tables.open = true;
-    say(text);
-    offer("再试一次", start);
+    // 正在看文字版的不用打扰，下次切过去会重新加载
+    if (view === "text") return;
+    show("text");
+    note.textContent = text + "点「图形茶水间」可以再试。";
   }
 
   /** 下载并挂载。程序退出时调用 exited */
@@ -1114,24 +1151,24 @@ export const ROOM_JS = `
     const { mount } = await import(new URL(config.loader, base).href);
     return mount(stage, base.href, {
       config,
-      params: { scene, motion: moving },
+      params: { scene, motion: moving && view === "scene" },
       locale: "zh-CN",
       host: {
         call(name) { throw new Error("no host function " + name); },
         post(name, data) { if (name === "open") open(data); },
         openURL: () => true,
       },
-      onProgress(p) { if (p?.total) say("正在布置茶水间… " + Math.min(99, Math.round(p.loaded / p.total * 100)) + "%"); },
+      onProgress(p) { if (p?.total) progress.textContent = "正在布置茶水间… " + Math.min(99, Math.round(p.loaded / p.total * 100)) + "%"; },
       onExit: exited,
     });
   }
 
   async function start() {
+    loading = true;
     button.hidden = true;
-    say("正在布置茶水间…");
-    // 先占好尺寸但不显示，画好了再露面
-    stage.className = "stage loading";
-    stage.hidden = false;
+    progress.textContent = "正在布置茶水间…";
+    // 先占好尺寸，用幕布盖着，画好了再露面
+    frame.className = "stage loading";
     let mounted, timeout, poll, abandoned = false;
     try {
       await new Promise((resolve, reject) => {
@@ -1149,32 +1186,34 @@ export const ROOM_JS = `
       abandoned = true;
       try { mounted?.unmount(); } catch {}
       console.warn("room", error);
-      return fallback("画面版没打开，先看文字版。");
+      return fallback("图形版没打开，先看文字版。");
     } finally {
+      loading = false;
       clearTimeout(timeout);
       clearInterval(poll);
     }
     player = mounted;
-    stage.className = "stage";
-    tables.open = false;
+    frame.className = "stage";
     performance.mark("room-ready");
-    say("");
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) tools.hidden = true;
-    else motion();
+    // 加载途中可能切走或切回来过
+    player.hostEvent("motion", moving && view === "scene");
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) motion();
     timer = setInterval(refresh, REFRESH);
   }
 
   /** 会自己动的东西要能停下来 */
   function motion() {
-    offer(moving ? "停下动画" : "继续动画", () => {
+    button.textContent = moving ? "停下动画" : "继续动画";
+    button.hidden = false;
+    button.onclick = () => {
       moving = !moving;
       player?.hostEvent("motion", moving);
       motion();
-    });
+    };
   }
 
   async function refresh() {
-    if (document.hidden || !player) return;
+    if (document.hidden || !player || view !== "scene") return;
     try { player?.hostEvent("scene", await snapshot()); } catch {}
   }
 
@@ -1186,11 +1225,17 @@ export const ROOM_JS = `
       if (player && !document.hidden && !painted()) fallback("画面停了，先看文字版。");
     }, RECOVER);
   }
-  stage.addEventListener("contextlost", check, true);
-  document.addEventListener("visibilitychange", check);
 
-  if (typeof WebAssembly !== "object" || typeof DecompressionStream !== "function") say("这个浏览器放不了画面版，看文字版也一样。");
-  else if (navigator.connection?.saveData) { say("画面版要下载约 4 MB。"); offer("打开画面版", start); }
-  else start();
+  document.addEventListener("DOMContentLoaded", () => {
+    stage = $("stage"); frame = $("stage-frame"); progress = $("stage-progress"); note = $("view-note"); button = $("stage-button");
+    stage.addEventListener("contextlost", check, true);
+    document.addEventListener("visibilitychange", check);
+    $("view-scene").disabled = !supported;
+    $("view-scene").onclick = () => choose("scene");
+    $("view-text").onclick = () => choose("text");
+    show(view);
+    if (!supported) note.textContent = "这个浏览器放不了图形版，看文字版也一样。";
+    else if (metered) note.textContent = "图形版要下载约 4 MB，点「图形茶水间」才会下载。";
+  });
 })();
 `;
