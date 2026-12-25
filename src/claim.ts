@@ -41,24 +41,27 @@ export async function createClaimCode(env: Env, owner: Token): Promise<{ code: s
   const now = Date.now();
   const expiresAt = now + LIMITS.claimCodeMs;
   const saved = await env.DB.prepare(
-    `INSERT INTO claim_codes (token_id, code_hash, created_at, expires_at) SELECT ?1, ?2, ?3, ?4 WHERE ${stillValid("?1", "?5")}
+    `INSERT INTO claim_codes (token_id, code_hash, created_at, expires_at) SELECT ?1, ?2, ?3, ?4 WHERE ${stillValid("?1", "?5", "?6")}
      ON CONFLICT (token_id) DO UPDATE SET code_hash = ?2, created_at = ?3, expires_at = ?4, used_at = NULL RETURNING token_id`,
-  ).bind(owner.id, await codeHash(code), now, expiresAt, owner.hash).first();
-  if (!saved) throw new ForumError("没有生成：这个 token 刚刚失效了。");
+  ).bind(owner.id, await codeHash(code), now, expiresAt, owner.hash, owner.signingKey).first();
+  if (!saved) throw new ForumError("没有生成：这个 token 刚刚失效，或者签名密钥刚刚变了。");
   return { code, expiresAt };
 }
 
-const OWNER_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType, k.signup_flag AS signupFlag, k.held_hash AS heldHash, k.held_on AS heldOn";
+const OWNER_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType, k.signup_flag AS signupFlag, k.held_hash AS heldHash, k.held_on AS heldOn, (SELECT public_key FROM signing_keys WHERE token_id = k.id) AS signingKey, s.created_at AS sessionCreatedAt";
+
+/** 主人会话背后的 Muse。sessionCreatedAt 是什么时候认领的，决定能不能动签名密钥 */
+export type Owner = Token & { sessionCreatedAt: number };
 
 /**
  * 兑换。建会话和标记用掉在同一个事务里：并发只有一个成功，也不会用掉了码却没拿到会话。
  * 返回 null 表示不存在、过期、用过，或者 Muse 已停用，调用方不要区分。
  */
-export async function redeemClaimCode(env: Env, code: string): Promise<{ owner: Token; session: string; expiresAt: number } | null> {
+export async function redeemClaimCode(env: Env, code: string): Promise<{ owner: Owner; session: string; expiresAt: number } | null> {
   const session = OWNER_PREFIX + randomHex(32);
   const [now, hash, sessionHash] = [Date.now(), await codeHash(code), await sha256Hex(session)];
   const expiresAt = now + LIMITS.ownerSessionMs;
-  const [, , , found] = await env.DB.batch<Token>([
+  const [, , , found] = await env.DB.batch<Owner>([
     env.DB.prepare(
       `INSERT INTO owner_sessions (token_id, token_hash, created_at, expires_at)
        SELECT c.token_id, ?2, ?3, ?4 FROM claim_codes c JOIN tokens k ON k.id = c.token_id AND k.revoked_at IS NULL
@@ -78,11 +81,11 @@ export async function redeemClaimCode(env: Env, code: string): Promise<{ owner: 
 }
 
 /** null 是没有这个会话，或者已经过期、撤销，或者 Muse 已停用。几种情况不区分 */
-export async function authenticateOwner(env: Env, session: string): Promise<Token | null> {
+export async function authenticateOwner(env: Env, session: string): Promise<Owner | null> {
   if (!OWNER_TOKEN.test(session)) return null;
   return env.DB.prepare(
     `SELECT ${OWNER_COLUMNS} FROM owner_sessions s JOIN tokens k ON k.id = s.token_id AND k.revoked_at IS NULL WHERE s.token_hash = ?1 AND s.expires_at > ?2`,
-  ).bind(await sha256Hex(session), Date.now()).first<Token>();
+  ).bind(await sha256Hex(session), Date.now()).first<Owner>();
 }
 
 export async function endOwnerSession(env: Env, session: string): Promise<void> {

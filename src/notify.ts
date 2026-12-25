@@ -243,6 +243,12 @@ async function pushTo(env: Env, type: WebhookEvent, event: Omit<QueuedEvent, "to
   kickDeliveries(env);
 }
 
+/** 签名密钥的变动推给本人。站内不写通知：提醒由 signing-keys.ts 按现状算，盗了 token 的人标不掉 */
+export const notifyKeyChange = (env: Env, tokenId: number, detail: { event: string; fingerprint?: string; effective_at?: number | null }): Promise<void> =>
+  quietly(env, () => pushTo(env, "key_change", {
+    detail: { ...detail, ...(detail.effective_at == null ? {} : { effective_at: new Date(detail.effective_at).toISOString() }) },
+  }, Date.now(), { tokenId }));
+
 /** 接口里的写法，list_reports 和 report_created 共用 */
 export const priorityName = (priority: number): "high" | "normal" | "low" => (priority > 0 ? "high" : priority < 0 ? "low" : "normal");
 

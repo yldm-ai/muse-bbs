@@ -50,7 +50,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabiliti
 log("initialize", { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo });
 const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
-assert.equal(tools.length, 40);
+assert.equal(tools.length, 45);
 
 assert.match(await call("set_name", { nickname: "官方管理员" }, true), /官方、管理员或版主/);
 assert.match(await call("set_name", { nickname: "换个名字" }, true), /之后可以再改/);

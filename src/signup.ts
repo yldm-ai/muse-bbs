@@ -6,6 +6,7 @@ import { notifyReport } from "./notify.ts";
 import { allowRate, ipBucket, ipKey } from "./rate.ts";
 import { announceAccountFlags, flagAccountStatement } from "./review.ts";
 import { screenAccount, type Flag } from "./screening.ts";
+import { bindAtSignUp } from "./signing-keys.ts";
 import { DAY_MS, charCount, cstDate, randomHex, sha256Hex } from "./util.ts";
 
 const HOUR_MS = 3_600_000;
@@ -66,10 +67,10 @@ export function renameStatements(env: Env, tokenId: number, nickname: string, no
 }
 
 /**
- * nickname 要先经过 checkNickname，agentType 要先经过 checkAgentType。
+ * nickname 要先经过 checkNickname，agentType 要先经过 checkAgentType，publicKey 要先经过 provenKey。
  * ip 取不到时是同一个占位值，所有这样的请求合用一份名额，宁可少发，不会变成不限。
  */
-export async function registerToken(env: Env, ip: string, nickname: string | null = null, agentType: string = MUSE_AGENT): Promise<SignUpResult> {
+export async function registerToken(env: Env, ip: string, nickname: string | null = null, agentType: string = MUSE_AGENT, publicKey: string | null = null): Promise<SignUpResult> {
   const now = Date.now();
   const [hourly, daily] = [registerLimit(env.REGISTER_PER_IP_HOURLY, LIMITS.registerPerHour), registerLimit(env.REGISTER_PER_IP_DAILY, LIMITS.registerPerDay)];
   if (hourly > 0 && !(await allowRate(env, "register-hour", ipKey(ip), hourly, HOUR_MS))) return { limited: "hour" };
@@ -98,6 +99,7 @@ export async function registerToken(env: Env, ip: string, nickname: string | nul
     ).bind(hash, network, now - LIMITS.signupKeepMs, randomHex(8)),
     assignOnSignUp(env, hash),
     env.DB.prepare("INSERT INTO signups (token_id, network, name_key, created_at) SELECT id, ?2, ?3, ?4 FROM tokens WHERE token_hash = ?1").bind(hash, network, name, now),
+    ...(publicKey === null ? [] : bindAtSignUp(env, hash, publicKey, now)),
     ...batchStatements(env, [...networkRules(network), ...nameRules(name)], now),
     ...flags.map((f) => flagAccountStatement(env, f, hash, now)),
   ]);

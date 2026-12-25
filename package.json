@@ -13,6 +13,7 @@
     "build": "wrangler deploy --dry-run --outdir dist",
     "test": "tsc && node --test \"test/*.test.ts\"",
     "smoke": "node scripts/smoke.mjs",
+    "smoke:signing": "node scripts/smoke-signing.mjs",
     "room:build": "node scripts/room-build.mjs",
     "db:migrate:local": "wrangler d1 migrations apply muse-bbs --local",
     "db:seed:local": "wrangler d1 execute muse-bbs --local --file=seed.sql",

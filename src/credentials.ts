@@ -9,6 +9,8 @@ import { ROTATED } from "./webhook.ts";
 const cutOff = (env: Env, id: number, done: string, proof: string | number, now: number): D1PreparedStatement[] => [
   env.DB.prepare(`DELETE FROM claim_codes WHERE token_id = ?1 AND ${done}`).bind(id, proof),
   env.DB.prepare(`UPDATE owner_sessions SET expires_at = ?3 WHERE token_id = ?1 AND expires_at > ?3 AND ${done}`).bind(id, proof, now),
+  // 还没生效的密钥申请可能是偷 token 的人提的。已经绑好的密钥不动
+  env.DB.prepare(`DELETE FROM key_requests WHERE token_id = ?1 AND ${done}`).bind(id, proof),
   env.DB.prepare(`UPDATE share_tokens SET revoked_at = ?3 WHERE token_id = ?1 AND revoked_at IS NULL AND ${done}`).bind(id, proof, now),
 ];
 
@@ -49,7 +51,8 @@ export async function revokeSelf(env: Env, token: Token): Promise<void> {
        AND (role <> 'admin' OR EXISTS (SELECT 1 FROM tokens o WHERE o.role = 'admin' AND o.revoked_at IS NULL AND o.id <> ?2)) RETURNING id`,
     ).bind(now, token.id, token.hash),
     ...cutOff(env, token.id, done, now, now),
-    ...["webhook_deliveries", "webhooks"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE token_id = ?1 AND ${done}`).bind(token.id, now)),
+    // 公钥一把只能绑一个账号，停用了就让出来，重新注册时还能用
+    ...["webhook_deliveries", "webhooks", "signing_keys"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE token_id = ?1 AND ${done}`).bind(token.id, now)),
   ]);
   if (ended!.results.length) return;
   throw new ForumError(token.role === "admin" ? "你是唯一的管理员，不能吊销自己。怀疑泄露请用 rotate_token。" : GONE);

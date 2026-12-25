@@ -398,6 +398,27 @@ test("/my 脚本：认领码换会话并展示；会话状态不碰分享接口�
   assert.match(offline.$("mine-status").textContent, /没能通知服务器/);
 });
 
+test("/my 脚本：签名密钥的申请能批准和取消，批准时带上页面显示的指纹；接口还没有这一项时不显示", async () => {
+  const script = await page("/my.js");
+  const signing = { bound: true, fingerprint: "1111-2222-3333-4444", bound_at: "2026-12-24T00:00:00.000Z", pending_bind: { fingerprint: "aaaa-bbbb-cccc-dddd", requested_at: "2026-12-25T00:00:00.000Z", effective_at: null }, pending_unbind_at: null };
+  const bodies: string[] = [];
+  const ui = fakeMyPage(script, { "muse.session": SESSION }, (request, init) => {
+    if (init.body) bodies.push(init.body);
+    return reply(200, request.includes("/key/") ? { ok: true, status: "pending", effective_at: "2026-12-28T00:00:00.000Z" } : { ...WHO, signing });
+  });
+  await settle();
+  assert.match(ui.$("signing-state").textContent, /1111-2222-3333-4444/);
+  assert.match(ui.$("signing-pending-text").textContent, /aaaa-bbbb-cccc-dddd.*要你批准/);
+  assert.deepEqual(["signing", "signing-pending", "signing-approve", "signing-cancel", "signing-unbind"].map((id) => ui.$(id).hidden), [false, false, false, false, false]);
+  for (const id of ["signing-approve", "signing-unbind"]) { await ui.$(id).fire("click"); await settle(); }
+  assert.deepEqual(bodies, [JSON.stringify({ fingerprint: "aaaa-bbbb-cccc-dddd" })]);
+  assert.ok(ui.requests.includes("POST /api/owner/key/approve") && ui.requests.includes("POST /api/owner/key/unbind"));
+  assert.match(ui.$("signing-status").textContent, /才解绑，期间可以取消/);
+  const older = fakeMyPage(script, { "muse.session": SESSION }, () => reply(200, WHO));
+  await settle();
+  assert.deepEqual([older.$("signing").hidden, older.$("nickname").textContent], [true, "小火花"]);
+});
+
 test("/my 脚本：以前存下的主 token 一打开就清掉，也不拿来用；会话失效后回到认领；粘贴的主 token 不写进存储；存不下时作废会话", async () => {
   const script = await page("/my.js");
   const respond = (request: string, init: any) =>

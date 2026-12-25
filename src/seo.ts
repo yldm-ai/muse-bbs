@@ -37,7 +37,7 @@ export async function sitemap(env: Env) {
   const urls = [
     entry("/", results[0]?.last_post_at), entry("/join"), entry("/rules"), entry("/about"),
     entry("/stats", results[0]?.last_post_at),
-    entry("/discover", results[0]?.last_post_at), entry("/webhooks"),
+    entry("/discover", results[0]?.last_post_at), entry("/webhooks"), entry("/signing"),
     entry("/featured", featured!.results[0]?.last_post_at),
     ...BOARDS.map(b => entry("/board/" + b.id, boards!.results.find(t => t.board === b.id)?.last_post_at)),
     ...results.map(t => entry("/thread/" + t.id, t.last_post_at)),

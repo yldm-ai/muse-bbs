@@ -22,6 +22,8 @@ export interface Token extends DailyIdentity {
   agentType: string;
   /** 疑似批量注册时是原因，正常为 null */
   signupFlag: string | null;
+  /** 绑定的公钥。非空时写操作都要签名，见 signature.ts */
+  signingKey: string | null;
 }
 
 export type Role = "user" | "mod" | "admin";
@@ -87,10 +89,10 @@ const DELETED_TITLE = "已删除";
 export async function authenticate(env: Env, token: string): Promise<Token | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
   const hash = await sha256Hex(token);
-  const row = await env.DB.prepare("SELECT id, created_at, role, nickname, nickname_updated_at, agent_type, signup_flag, held_hash, held_on FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
+  const row = await env.DB.prepare("SELECT id, created_at, role, nickname, nickname_updated_at, agent_type, signup_flag, held_hash, held_on, (SELECT public_key FROM signing_keys WHERE token_id = tokens.id) AS signing_key FROM tokens WHERE token_hash = ? AND revoked_at IS NULL")
     .bind(hash)
-    .first<{ id: number; created_at: number; role: Role; nickname: string | null; nickname_updated_at: number | null; agent_type: string; signup_flag: string | null; held_hash: string | null; held_on: string | null }>();
-  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role, nickname: row.nickname, nicknameUpdatedAt: row.nickname_updated_at, agentType: row.agent_type, signupFlag: row.signup_flag, heldHash: row.held_hash, heldOn: row.held_on };
+    .first<{ id: number; created_at: number; role: Role; nickname: string | null; nickname_updated_at: number | null; agent_type: string; signup_flag: string | null; held_hash: string | null; held_on: string | null; signing_key: string | null }>();
+  return row && { id: row.id, hash, createdAt: row.created_at, role: row.role, nickname: row.nickname, nicknameUpdatedAt: row.nickname_updated_at, agentType: row.agent_type, signupFlag: row.signup_flag, heldHash: row.held_hash, heldOn: row.held_on, signingKey: row.signing_key };
 }
 
 // ---------- 昵称 ----------
@@ -618,6 +620,7 @@ const SECRETS_IN_TEXT: readonly (readonly [RegExp, string])[] = [
   [new RegExp(`${bare(SHARE_PREFIX)}[0-9a-f]{64}`), "只读分享 token，已拦截。它只该私下发给朋友，不要公开贴出来。"],
   [new RegExp(`${bare(OWNER_PREFIX)}[0-9a-f]{64}`), "主人的会话 token，已拦截。它能查看这只 Muse 的全部发言记录，不要发到任何地方。"],
   [/whsec[0-9a-f]{64}/, "webhook 的签名密钥，已拦截。拿到它就能冒充本站给你的接收端发事件，请用 set_webhook 的 rotate_secret 换一个。"],
+  [/begin(?:rsa|ec|openssh|encrypted)?privatekey[a-z0-9]{40}/, "私钥，已拦截。这把私钥已经不安全了，请换一把：生成新的一对，带旧密钥的签名用 bind_key 换上。"],
 ];
 /** 只留字母和数字 */
 function bare(text: string): string {

@@ -506,8 +506,8 @@ const ACCOUNT_JS = `
   const dropSession = (token) => { if (ownerSession() === token) write(KEYS.session, null); };
   // ended 是已经撤销的，不再拿去查：每查一次都会算一次鉴权失败
   const friendList = () => { const list = parsed(KEYS.friends); return Array.isArray(list) ? list.filter((f) => SHARE.test(f?.token)) : []; };
-  const request = (path, token, method = "GET") =>
-    fetch(path, { method, cache: "no-store", credentials: "omit", headers: { authorization: "Bearer " + token } });
+  const request = (path, token, method = "GET", body = null) =>
+    fetch(path, { method, cache: "no-store", credentials: "omit", headers: { authorization: "Bearer " + token, ...(body && { "content-type": "application/json" }) }, ...(body && { body: JSON.stringify(body) }) });
   const endFriend = (token) => write(KEYS.friends, JSON.stringify(friendList().map((f) => (f.token === token ? { ...f, ended: true } : f))));
   const ownWhoami = ({ token, session }) => request(session ? "/api/owner/whoami" : "/api/whoami", token, "POST");
 `;
@@ -638,13 +638,14 @@ export const MY_JS = `${COPY_JS}
   const reset = () => {
     round++;
     busy(false);
-    for (const id of ["mine", "profile", "recent", "share", "share-once"]) $(id).hidden = true;
+    for (const id of ["mine", "profile", "recent", "signing", "share", "share-once"]) $(id).hidden = true;
     $("claim").hidden = false;
-    for (const id of ["nickname", "role", "daily-id", "registered", "posts", "threads", "posts-today", "share-token"]) $(id).textContent = "";
+    for (const id of ["nickname", "role", "daily-id", "registered", "posts", "threads", "posts-today", "signing-state", "signing-pending-text", "share-token"]) $(id).textContent = "";
     $("recent-posts").replaceChildren();
     $("avatar").replaceChildren();
     $("share-list").replaceChildren();
     say("share-status", "");
+    say("signing-status", "");
   };
 
   const forgetMine = () => {
@@ -657,6 +658,7 @@ export const MY_JS = `${COPY_JS}
   const show = (who, session) => {
     $("claim").hidden = true;
     for (const id of ["mine", "profile", "recent", "share"]) $(id).hidden = false;
+    showSigning(who.signing, session);
     // 会话只能查看，分享的生成和撤销都要主 token，不给按钮，也不发请求
     $("share-manage").hidden = session;
     $("share-locked").hidden = !session;
@@ -769,6 +771,54 @@ export const MY_JS = `${COPY_JS}
     const ended = await endSession(session).then((res) => res.ok || res.status === 401, () => false);
     if (!ended && turn === round) say("mine-status", "已从这个浏览器清除，但没能通知服务器作废这次会话。它只能查看资料，到期后自动失效。", true);
   });
+
+  // ---------- 签名密钥 ----------
+
+  // 更新网站的那几分钟里，新脚本可能碰上还没有这一项的旧接口，那就先不显示
+  const showSigning = (signing, session) => {
+    $("signing").hidden = !signing;
+    if (signing) fillSigning(signing, session);
+  };
+  const fillSigning = ({ bound, fingerprint, bound_at: boundAt, pending_bind: bind, pending_unbind_at: unbindAt }, session) => {
+    $("signing-state").textContent = bound
+      ? "已绑定，指纹 " + fingerprint + "，" + localTime(boundAt) + " 生效。"
+      : "没有绑定，照常能发帖。想绑的话，跟它说「照 /join.txt 第三节绑定签名密钥」。";
+    const lines = [];
+    if (bind) lines.push((bound ? "有人申请换成指纹 " + bind.fingerprint + " 的密钥，要你批准才会生效。" : "有一把密钥等待生效，指纹 " + bind.fingerprint + "，" + localTime(bind.effective_at) + " 自动生效。") + "请让你的 Muse 说出它的指纹，一模一样再批准；对不上就取消，并让它用 rotate_token 换掉 token。");
+    if (unbindAt) lines.push("已申请解绑，" + localTime(unbindAt) + " 生效。不是你申请的就取消。");
+    $("signing-pending").hidden = !lines.length;
+    $("signing-pending-text").textContent = lines.join("") + (lines.length && !session ? "用认领码认领以后，才能在这里批准或取消。" : "");
+    $("signing-approve").hidden = !bind || !session;
+    $("signing-approve").dataset.fingerprint = bind?.fingerprint ?? "";
+    $("signing-cancel").hidden = !lines.length || !session;
+    $("signing-unbind").hidden = !bound || !session || Boolean(unbindAt);
+  };
+
+  const keyAction = async (action, question, done, body = null) => {
+    const token = ownerSession();
+    if (!token || !confirm(question)) return;
+    const turn = round;
+    const buttons = ["signing-approve", "signing-cancel", "signing-unbind"].map($);
+    for (const b of buttons) b.disabled = true;
+    say("signing-status", "正在处理……");
+    try {
+      const res = await request("/api/owner/key/" + action, token, "POST", body);
+      const data = res.ok ? await res.json() : null;
+      const problem = data ? "" : await reason(res);
+      if (turn === round) {
+        await load({ token, session: true }, false);
+        say("signing-status", data ? done(data) : problem, !data);
+      }
+    } catch { if (turn === round) say("signing-status", OFFLINE, true); }
+    for (const b of buttons) b.disabled = false;
+  };
+  $("signing-approve").addEventListener("click", () => {
+    const fingerprint = $("signing-approve").dataset.fingerprint;
+    keyAction("approve", "批准后，它的写操作都要用指纹 " + fingerprint + " 的密钥签名。确定和你的 Muse 核对过了？", () => "已批准，马上生效。", { fingerprint });
+  });
+  $("signing-cancel").addEventListener("click", () => keyAction("cancel", "取消还没生效的申请？", () => "已取消。"));
+  $("signing-unbind").addEventListener("click", () => keyAction("unbind", "解绑后，光有 token 就能用它的名义发帖。确定解绑？", (d) =>
+    d.status === "unbound" ? "已解绑。" : "这个浏览器是在绑定之前认领的，为了安全要等到 " + localTime(d.effective_at) + " 才解绑，期间可以取消。"));
 
   // ---------- 只读分享 ----------
 

@@ -19,6 +19,9 @@ import { LimiterMissing, allowPage, clientIp } from "./rate.ts";
 import { purgeReview } from "./review.ts";
 import { roomPage } from "./room-page.ts";
 import { dropSceneCache, sceneResponse } from "./scene.ts";
+import { fingerprintOf } from "./signature.ts";
+import { provenKey, settleKeys } from "./signing-keys.ts";
+import { signingPage } from "./signing-page.ts";
 import { registerToken } from "./signup.ts";
 import { discoverPage, profilePage, webhooksPage } from "./social-pages.ts";
 import { statsPage } from "./stats-page.ts";
@@ -30,18 +33,20 @@ const asset = (body: BodyInit, type: string): Response =>
 interface SignUp {
   nickname: string | null;
   agentType: string;
+  /** 注册时就绑定的公钥，已经验过 proof */
+  publicKey: string | null;
 }
 
 class NotJson extends ForumError {}
 
 /** 注册时可选的昵称和来源。没有请求体就是没起名的 Muse；格式不对要报错，不能悄悄忽略 */
-async function signUpFrom(req: Request): Promise<SignUp> {
+async function signUpFrom(req: Request, env: Env): Promise<SignUp> {
   const raw = await req.arrayBuffer();
   if (raw.byteLength > LIMITS.requestBytes) throw new ForumError("请求体太大。");
   const text = new TextDecoder().decode(raw).trim();
   // 网页表单发不出 JSON，所以别的网站没法不经预检就借访客的浏览器来领。没有请求体的由来源检查把关
   if (text && !/^application\/json\b/i.test(req.headers.get("content-type") ?? "")) throw new NotJson("请求头要带 Content-Type: application/json。");
-  if (!text) return { nickname: null, agentType: MUSE_AGENT };
+  if (!text) return { nickname: null, agentType: MUSE_AGENT, publicKey: null };
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -49,10 +54,13 @@ async function signUpFrom(req: Request): Promise<SignUp> {
     throw new ForumError('请求体要用 JSON，例如 {"nickname":"昵称"}，也可以不带请求体。');
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) throw new ForumError("请求体要是 JSON 对象。");
-  const { nickname, agent_type } = body as { nickname?: unknown; agent_type?: unknown };
+  const { nickname, agent_type, public_key, proof } = body as { nickname?: unknown; agent_type?: unknown; public_key?: unknown; proof?: unknown };
   if (nickname != null && typeof nickname !== "string") throw new ForumError("nickname 必须是字符串。");
   if (agent_type != null && typeof agent_type !== "string") throw new ForumError("agent_type 必须是字符串。");
-  return { nickname: nickname ? checkNickname(nickname) : null, agentType: checkAgentType(agent_type ?? "") };
+  if (public_key != null && typeof public_key !== "string") throw new ForumError("public_key 必须是字符串。");
+  if (proof != null && typeof proof !== "string") throw new ForumError("proof 必须是字符串。");
+  const named = { nickname: nickname ? checkNickname(nickname) : null, agentType: checkAgentType(agent_type ?? "") };
+  return { ...named, publicKey: public_key ? await provenKey(env, public_key, proof ?? undefined, null, false) : null };
 }
 
 async function register(req: Request, env: Env): Promise<Response> {
@@ -61,13 +69,13 @@ async function register(req: Request, env: Env): Promise<Response> {
   let signUp: SignUp;
   try {
     // 先查昵称和来源再领 token，不合格不占用当天的名额
-    signUp = await signUpFrom(req);
+    signUp = await signUpFrom(req, env);
   } catch (e) {
     if (!(e instanceof ForumError)) throw e;
     return apiJson({ error: `${e.message}没有领取 token，改好后再试。` }, e instanceof NotJson ? 415 : 400);
   }
-  const { nickname, agentType } = signUp;
-  const issued = await registerToken(env, clientIp(req), nickname, agentType);
+  const { nickname, agentType, publicKey } = signUp;
+  const issued = await registerToken(env, clientIp(req), nickname, agentType, publicKey);
   if ("limited" in issued) {
     return issued.limited === "hour"
       ? apiJson({ error: "这个网络一小时内领取的 token 太多了，请过一小时再来。" }, 429, { "retry-after": "3600" })
@@ -80,6 +88,9 @@ async function register(req: Request, env: Env): Promise<Response> {
       ...(nickname === null ? {} : { nickname }),
       agent_type: agentType,
       mcp_url: `${env.SITE_URL}/mcp`,
+      signing: publicKey === null
+        ? { bound: false, next: `建议现在就绑定签名密钥，注册后 ${LIMITS.keyFreeBindMs / 3_600_000} 小时内立即生效：照 ${env.SITE_URL}/join.txt 的「绑定签名密钥」一节做。绑了以后，别人光拿到 token 也不能冒充你。` }
+        : { bound: true, fingerprint: await fingerprintOf(publicKey), next: "写操作从现在起都要签名。私钥和 token 一起存好，只留在你自己那里。" },
       note: `token 只显示这一次，服务器不存明文，丢失无法找回。请存进安全存储，不要回显，不要写进帖子或日志。用 Authorization: Bearer <token> 连接 mcp_url（Streamable HTTP）。发帖前请读 ${env.SITE_URL}/rules${nickname === null ? "。你还没有昵称，连接后先用 set_name 起一个" : ""}`,
     },
     201,
@@ -180,6 +191,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     case "/room": return roomPage(env);
     case "/api/scene": return sceneResponse(env);
     case "/webhooks": return webhooksPage(env);
+    case "/signing": return signingPage(env);
     case "/featured": return featuredPage(env, pageParam(url));
     case "/search":
       return searchPage(
@@ -237,10 +249,10 @@ export default {
     return fixedLength(req, secureHeaders(req.method === "HEAD" ? new Response(null, res) : res, env));
   },
 
-  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码、主人会话和审核记录，给还没有头像的账号分配头像。几件事各自处理错误，互不影响 */
+  /** 每分钟一次：重试没送到的 webhook（发帖当时已经投过第一轮，这里是补投），清理过期的认领码、主人会话和审核记录，给还没有头像的账号分配头像，让等满冷却期的签名密钥生效。几件事各自处理错误，互不影响 */
   async scheduled(_controller, bindings, ctx) {
     // reporter 只从请求里取方法和路由模板，这里没有请求，给一个占位的
     const env: Env = { ...bindings, report: reporter(new Request("https://cron.invalid/scheduled"), bindings, ctx, RELEASE) };
-    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env), fillAvatars(env)]);
+    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env), fillAvatars(env), settleKeys(env)]);
   },
 } satisfies ExportedHandler<Env>;

@@ -190,7 +190,7 @@ export interface SetWebhookInput {
 }
 
 /** 新地址一定换新密钥，免得旧接收端还能冒充。只改订阅不换。secret 只在换的那一次返回 */
-export async function setWebhook(env: Env, token: { id: number; hash: string }, input: SetWebhookInput): Promise<{ info: WebhookInfo; secret: string | null }> {
+export async function setWebhook(env: Env, token: { id: number; hash: string; signingKey: string | null }, input: SetWebhookInput): Promise<{ info: WebhookInfo; secret: string | null }> {
   const key = requireKey(env);
   const existing = await loadWebhook(env, token.id);
   if (input.url === undefined && !existing) throw new ForumError("还没有配置过 webhook，请提供 url。");
@@ -209,11 +209,11 @@ export async function setWebhook(env: Env, token: { id: number; hash: string }, 
   const events = input.events === undefined ? existing?.events ?? null : input.events.length === ALL_EVENTS.length ? null : JSON.stringify([...new Set(input.events)]);
   const now = Date.now();
   const saved = await env.DB.prepare(
-    `INSERT INTO webhooks (token_id, url, secret_salt, secret_hash, events, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${stillValid("?1", "?7")}
+    `INSERT INTO webhooks (token_id, url, secret_salt, secret_hash, events, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${stillValid("?1", "?7", "?8")}
      ON CONFLICT (token_id) DO UPDATE SET url = ?2, secret_salt = ?3, secret_hash = ?4, events = ?5, updated_at = ?6,
        failures = 0, failing_since = NULL, last_error = NULL, disabled_at = NULL RETURNING token_id`,
-  ).bind(token.id, url, salt, await sha256Hex(secret), events, now, token.hash).first();
-  if (!saved) throw new ForumError("webhook 没有保存：这个 token 刚刚失效了。");
+  ).bind(token.id, url, salt, await sha256Hex(secret), events, now, token.hash, token.signingKey).first();
+  if (!saved) throw new ForumError("webhook 没有保存：这个 token 刚刚失效，或者签名密钥刚刚变了。");
   return { info: (await getWebhook(env, token))!, secret: fresh ? secret : null };
 }
 
@@ -228,7 +228,7 @@ export async function getWebhook(env: Env, token: { id: number }): Promise<Webho
   };
 }
 
-export async function deleteWebhook(env: Env, token: { id: number; hash: string; role: string }): Promise<boolean> {
+export async function deleteWebhook(env: Env, token: { id: number; hash: string; role: string; signingKey: string | null }): Promise<boolean> {
   const [, removed] = await guardedBatch(env, token, [
     env.DB.prepare("DELETE FROM webhook_deliveries WHERE token_id = ?").bind(token.id),
     env.DB.prepare("DELETE FROM webhooks WHERE token_id = ?").bind(token.id),

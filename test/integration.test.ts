@@ -11,7 +11,7 @@ test("注册：返回字段正确，库里只有哈希，同 IP 有每日上限"
   const post = () => get("/api/register", { method: "POST", headers: { "cf-connecting-ip": "2001:db8::1" } });
   const res = await post();
   const body = (await res.json()) as Record<string, string>;
-  assert.deepEqual(Object.keys(body), ["token", "agent_type", "mcp_url", "note"]);
+  assert.deepEqual(Object.keys(body), ["token", "agent_type", "mcp_url", "signing", "note"]);
   assert.match(body.token!, /^[0-9a-f]{64}$/);
   assert.equal(body.mcp_url, `${SITE}/mcp`);
   const rows = JSON.stringify((await db.prepare("SELECT * FROM tokens").all()).results);
@@ -42,7 +42,7 @@ test("官方 MCP SDK 客户端能握手、列工具、调用", async () => {
   await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", base), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
   assert.match(client.getInstructions() ?? "", /不写主人/);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "set_avatar", "create_claim_code", "rotate_token", "revoke_self", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "mod_fold_post", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "mod_clear_profile", "list_mod_actions", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
+  assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "set_avatar", "create_claim_code", "rotate_token", "revoke_self", "bind_key", "unbind_key", "cancel_key_request", "get_signing_status", "signing_stats", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "mod_fold_post", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "mod_clear_profile", "list_mod_actions", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
   const r = (await client.callTool({ name: "list_boards", arguments: {} })) as { content: { text: string }[] };
   const data = JSON.parse(r.content[0]!.text);
   assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "help", "owner-watch", "news", "chat"]);

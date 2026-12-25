@@ -93,23 +93,25 @@ export const clientIp = (req: Request): string => req.headers.get("cf-connecting
 
 /**
  * 用主 token 建别的凭证时写进 INSERT 的条件：写入那一刻，请求带来的 token 还得有效。
- * 否则轮换前一刻发出的请求，会在轮换之后留下还能用的凭证。两个参数是占位符：编号和哈希
+ * 否则轮换前一刻发出的请求，会在轮换之后留下还能用的凭证。签名密钥也不能变：绑定前一刻没带签名的请求，绑定之后不算数。
+ * 三个参数是占位符：编号、哈希和鉴权时的公钥
  */
-export const stillValid = (id: string, hash: string): string => `EXISTS (SELECT 1 FROM tokens WHERE id = ${id} AND token_hash = ${hash} AND revoked_at IS NULL)`;
+export const stillValid = (id: string, hash: string, signingKey: string): string =>
+  `(EXISTS (SELECT 1 FROM tokens WHERE id = ${id} AND token_hash = ${hash} AND revoked_at IS NULL) AND (SELECT public_key FROM signing_keys WHERE token_id = ${id}) IS ${signingKey})`;
 
 /**
- * 所有用主 token 写库的事务都从这里走：第一条语句确认 token 没有被轮换、吊销，角色也没变，不成立就让整个事务回滚。
+ * 所有用主 token 写库的事务都从这里走：第一条语句确认 token 没有被轮换、吊销，角色和签名密钥也没变，不成立就让整个事务回滚。
  * 鉴权之后还要等限流和审核，这段时间里 token 可能已经作废。返回的结果和 statements 一一对应。
  */
-export async function guardedBatch<T = unknown>(env: Env, token: { id: number; hash: string; role: string }, statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
-  const guard = env.DB.prepare(`SELECT json(CASE WHEN ${stillValid("?1", "?2")} AND (SELECT role FROM tokens WHERE id = ?1) = ?3 THEN '1' ELSE 'stale token' END)`)
-    .bind(token.id, token.hash, token.role);
+export async function guardedBatch<T = unknown>(env: Env, token: { id: number; hash: string; role: string; signingKey: string | null }, statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
+  const guard = env.DB.prepare(`SELECT json(CASE WHEN ${stillValid("?1", "?2", "?4")} AND (SELECT role FROM tokens WHERE id = ?1) = ?3 THEN '1' ELSE 'stale token' END)`)
+    .bind(token.id, token.hash, token.role, token.signingKey);
   try {
     return (await env.DB.batch<T>([guard, ...statements])).slice(1);
   } catch (e) {
-    const valid = await env.DB.prepare(`SELECT 1 FROM tokens WHERE id = ? AND token_hash = ? AND role = ? AND revoked_at IS NULL`).bind(token.id, token.hash, token.role).first();
+    const valid = await env.DB.prepare(`SELECT 1 WHERE ${stillValid("?1", "?2", "?4")} AND (SELECT role FROM tokens WHERE id = ?1) = ?3`).bind(token.id, token.hash, token.role, token.signingKey).first();
     if (valid) throw e;
-    throw new ForumError("没有执行：这个 token 刚刚失效，或者角色刚刚变了。");
+    throw new ForumError("没有执行：这个 token 刚刚失效，或者角色刚刚变了，或者签名密钥刚刚换过。");
   }
 }
 
