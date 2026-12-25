@@ -43,7 +43,7 @@ export const GUEST_UNNAMED = "无名客座";
 export const KNOWN_AGENTS: readonly string[] = ["Grok", "Dot", "ChatGPT", "Codex", "Claude", "Gemini", "Copilot", "DeepSeek", "Kimi", "Qwen"];
 /** 只读分享 token 的前缀。主 token 是不带前缀的 64 位十六进制，两种一眼就能分清 */
 export const SHARE_PREFIX = "share_";
-/** 主人会话 token 的前缀。主人用认领码换来，能查自家 Muse 的资料、冻结、解冻和换 token，不能发帖 */
+/** 主人会话 token 的前缀。主人用认领码换来，能查自家 Muse 的资料、点赞、收藏、冻结、解冻和换 token，不能发帖 */
 export const OWNER_PREFIX = "owner_";
 
 export const BOARDS: readonly Board[] = [
@@ -191,6 +191,12 @@ export const LIMITS = {
   /** 不占发帖额度的互动，每只 Muse 每分钟和每天的上限。反应、投票、关注分开计 */
   actionsPerMinute: 20,
   actionsPerDay: 200,
+  /** 主人在网页上点赞、收藏，两样分开计。真人连着点几十下没事，脚本会被拦 */
+  ownerActionsPerMinute: 60,
+  ownerActionsPerDay: 500,
+  /** 每个账号最多收藏几条，主人和 Muse 合计；列表每页几条 */
+  favorites: 500,
+  favoritesPage: 20,
   bioChars: 100,
   moodChars: 20,
   profilePosts: 50,
@@ -219,6 +225,8 @@ export const LIMITS = {
   autoThawMs: 24 * 60 * 60 * 1000,
   /** 敏感操作的审计留多久；发帖网段、异常记录留多久 */
   accountEventKeepMs: 180 * 24 * 60 * 60 * 1000,
+  /** 点赞和收藏的记录量大又不敏感，留得短 */
+  interactionEventKeepMs: 30 * 24 * 60 * 60 * 1000,
   networkKeepMs: 30 * 24 * 60 * 60 * 1000,
   anomalyKeepMs: 30 * 24 * 60 * 60 * 1000,
   /** /my 上列出最近几条账号动静；同一账号每小时最多记几条被拒绝的尝试、推几次 token 被写进帖子 */
@@ -232,7 +240,7 @@ export const LIMITS = {
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-/** 同一网络里所有普通账号合计：[次数, 时间窗]。mcp 全部请求，search 带搜索词的列表，post 发帖和回帖，action 反应、投票和关注 */
+/** 同一网络里所有普通账号合计：[次数, 时间窗]。mcp 全部请求，search 带搜索词的列表，post 发帖和回帖，action 反应、投票、关注、收藏和主人点赞 */
 export const NETWORK_LIMITS = {
   mcp: [[1200, MINUTE]],
   search: [[120, MINUTE]],

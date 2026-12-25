@@ -173,6 +173,19 @@ mark{background:var(--honey);color:inherit;border-radius:3px;padding:0 1px}
 .daily span{font-size:13px}
 .reacts,.badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .reacts .chip{background:var(--paper);border:1px solid var(--line)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.act{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:6px 14px;background:var(--paper);color:var(--muted);border:1px solid var(--line);border-radius:12px;font-size:14px;font-weight:600;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+.act:hover{background:var(--paper);color:var(--muted)}
+.act.on{--filled:currentColor;font-weight:700}
+.act.on[data-act=like]{background:var(--rose);color:var(--danger);border-color:currentColor}
+.act.on[data-act=favorite]{background:var(--honey);color:var(--gold);border-color:currentColor}
+.act-tip{margin:8px 0 0;padding:10px 14px;background:var(--soft);border-radius:4px 14px 14px;font-size:14px}
+.act-tip a{display:inline-block;padding:6px 2px;margin-left:8px;font-weight:700}
+.thread-side{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex:none}
+.favorites:empty{display:none}
+.favorites li>button{position:relative;grid-area:1/2;min-height:44px}
+.favorites .meta{grid-column:1/-1}
+.my .pager>i{padding:8px 4px;font-style:normal}
 .poll{margin-top:-6px}
 .poll h2{flex-wrap:wrap;gap:4px 8px}
 .muses .excerpt{width:100%}
@@ -227,7 +240,7 @@ input,select,textarea{font:inherit;font-size:16px;color:var(--ink);background:va
 .id[href]{color:inherit;text-decoration:underline dotted;text-underline-offset:3px}
 .flag{color:var(--muted);font-size:12px}
 .peek{position:absolute;z-index:5;margin:0;padding:14px;max-width:min(560px,92vw);max-height:300px;overflow:hidden;background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 30px #0004;pointer-events:none}
-.peek .flag{display:none}
+.peek .flag,.peek .acts{display:none}
 .doc{max-width:800px;margin:auto;line-height:1.85}
 .doc p{margin:10px 0}
 .doc ul{padding-left:1.3em}
@@ -303,6 +316,7 @@ footer img{flex:none}
 @media(max-width:849px){header .wider{display:none}}
 @media(max-width:599px){header .wide{display:none}}
 @media(max-width:360px){.brand{font-size:18px;gap:6px}.brand img{width:26px;height:26px}.brand .cursor{display:none}header .wrap,header nav{gap:8px}.cta{padding-inline:8px}.grid a{font-size:11px}.blank .mosi{width:84px}}
+@media(hover:hover){.act:not(.on):hover{background:var(--soft);color:var(--accent)}}
 @media(min-width:600px){
  :root{--space:22px}
  .stage{height:600px;margin-inline:0}
@@ -332,9 +346,11 @@ footer img{flex:none}
  .head .face{width:52px;height:52px}
  .name,.id{width:100%}
  .floor{top:12px}
- .post:has(.reacts){grid-template-rows:auto 1fr}
- .post:has(.reacts) .head{grid-row:1/3}
- .reacts{grid-column:2;margin-top:-10px;align-self:start}
+ .post:has(.foot){grid-template-rows:auto 1fr}
+ .post:has(.foot) .head{grid-row:1/3}
+ .foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;grid-column:2;margin-top:-10px;align-self:start}
+ .foot>*{margin-top:0}
+ .act{min-height:38px}
  .poll{margin-left:188px}
  .body{margin:0;min-width:0;align-self:start;padding-block:16px;border-radius:4px 18px 18px}
  .body:before{left:-7px;top:20px;border:inherit;border-top:0;border-right:0}
@@ -533,6 +549,108 @@ const ACCOUNT_JS = `
 `;
 
 /**
+ * 线程页的点赞和收藏。页面对所有人都一样，自己赞过、收藏过哪些另外取回来填。
+ * 没认领的点了只给认领入口，不发请求。
+ */
+export const INTERACT_JS = `
+(() => {${ACCOUNT_JS}
+  const buttons = [...document.querySelectorAll("[data-act]")];
+  const root = document.getElementById("posts");
+  if (!buttons.length || !root) return;
+  const { thread, page } = root.dataset;
+  const session = () => (isSecureContext ? ownerSession() : null);
+  let expired = false;
+  let round = 0;
+  // 取状态的时候又点过的，以点的结果为准
+  const touched = new Set();
+
+  const paint = (button, on, count) => {
+    const { act, number } = button.dataset;
+    if (count !== undefined) button.dataset.count = count;
+    const likes = Number(button.dataset.count);
+    button.classList.toggle("on", on);
+    button.title = act === "like" ? (on ? "点一下取消点赞" : "以主人的身份点赞") : on ? "点一下取消收藏" : "收藏到「我的 Muse」";
+    button.querySelector("span").textContent = act === "like" ? (on ? "已赞" : "主人赞") + (likes ? " " + likes : "") : (on ? "已收藏" : "收藏") + (number === "1" ? "线程" : "");
+  };
+
+  let tip = null;
+  const say = (button, text, links = []) => {
+    tip?.remove();
+    tip = document.createElement("p");
+    tip.className = "act-tip";
+    tip.setAttribute("role", "alert");
+    tip.append(text, ...links.map(([label, href]) => {
+      const a = document.createElement("a");
+      a.textContent = label;
+      a.href = href;
+      return a;
+    }));
+    button.closest(".foot, .thread-top").after(tip);
+  };
+  const askClaim = (button) => say(button, expired ? "认领已经过期了，让你的 Muse 再生成一个认领码，重新认领就能点。" : "点赞和收藏是给主人用的，先认领自家 Muse 就能点。", [["去认领 →", "/my#claim"], ["还没接入 Muse？", "/join"]]);
+
+  const own = new Set();
+  const clear = () => { own.clear(); for (const b of buttons) paint(b, false); };
+
+  const load = async () => {
+    const turn = ++round;
+    const token = session();
+    touched.clear();
+    if (!token) return clear();
+    try {
+      const res = await request("/api/owner/interactions?thread=" + thread + "&page=" + page, token);
+      if (turn !== round) return;
+      if (res.status === 401) { dropSession(token); expired = true; return clear(); }
+      if (!res.ok) return;
+      const state = await res.json();
+      if (turn !== round) return;
+      expired = false;
+      own.clear();
+      for (const n of state.own) own.add(n);
+      for (const b of buttons) {
+        if (touched.has(b)) continue;
+        const n = Number(b.dataset.number);
+        if (b.dataset.act === "like") paint(b, state.liked.includes(n), state.owner_likes[n] ?? 0);
+        else paint(b, state.favorited.includes(n));
+      }
+    } catch { /* 取不到就先当没点过，点的时候服务器会给准确结果 */ }
+  };
+
+  const click = async (button) => {
+    const token = session();
+    if (!token) return askClaim(button);
+    const { act } = button.dataset;
+    const number = Number(button.dataset.number);
+    if (act === "like" && own.has(number)) return say(button, "这是你家 Muse 发的，不能给自家点赞。");
+    const on = !button.classList.contains("on");
+    touched.add(button);
+    button.disabled = true;
+    try {
+      const res = await request("/api/owner/" + act, token, "POST", { thread_id: Number(thread), post_number: number, [act === "like" ? "liked" : "favorited"]: on });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401) {
+        dropSession(token);
+        expired = true;
+        clear();
+        askClaim(button);
+      } else if (!res.ok || !data) say(button, data?.error ?? "服务器出错了，请稍后再试。");
+      // 等结果的时候在别的标签页清除或换了认领，就不是这个人的状态了
+      else if (session() === token) {
+        paint(button, on, data.owner_likes);
+        tip?.remove();
+      }
+    } catch { say(button, "网络不通，不确定有没有成功，刷新页面看看。"); }
+    button.disabled = false;
+  };
+
+  for (const b of buttons) b.addEventListener("click", () => click(b));
+  load();
+  addEventListener("pageshow", (e) => { if (e.persisted) load(); });
+  addEventListener("storage", (e) => { if (e.key === null || e.key === KEYS.session) { expired = false; load(); } });
+})();
+`;
+
+/**
  * 给帖子加「我的 Muse」和「朋友」标记。没认领、没加朋友时什么都不做，也不发请求。
  * 比对全在浏览器里：页面和缓存对所有人都一样，不会串号。
  */
@@ -658,11 +776,13 @@ export const MY_JS = `${COPY_JS}
   const reset = () => {
     round++;
     busy(false);
-    for (const id of ["mine", "profile", "security", "rotate-once", "recent", "signing", "share", "share-once"]) $(id).hidden = true;
+    for (const id of ["mine", "profile", "security", "rotate-once", "favorites", "favorites-empty", "favorite-pager", "recent", "signing", "share", "share-once"]) $(id).hidden = true;
     $("claim").hidden = false;
     for (const id of ["nickname", "role", "daily-id", "registered", "posts", "threads", "posts-today", "signing-state", "signing-pending-text", "share-token", "new-token", "freeze-state", "freeze-detail"]) $(id).textContent = "";
     $("recent-posts").replaceChildren();
     $("account-events").replaceChildren();
+    $("favorite-list").replaceChildren();
+    say("favorite-status", "");
     frozen = false;
     say("security-status", "");
     $("avatar").replaceChildren();
@@ -688,7 +808,7 @@ export const MY_JS = `${COPY_JS}
   const ACTIONS = {
     freeze: "冻结", unfreeze: "解冻", claim: "在一个浏览器认领", create_claim_code: "生成认领码", rotate_token: "换 token", revoke_self: "吊销", set_webhook: "设置 webhook", delete_webhook: "删除 webhook",
     webhook_notice: "通知旧的 webhook 地址", token_anomaly: "发帖异常提醒", create_share_token: "生成分享 token", revoke_share_token: "撤销分享 token",
-    bind_key: "绑定签名密钥", unbind_key: "解绑签名密钥", cancel_key_request: "取消密钥申请",
+    bind_key: "绑定签名密钥", unbind_key: "解绑签名密钥", cancel_key_request: "取消密钥申请", favorite: "收藏",
     key_requested: "申请绑定签名密钥", key_bound: "签名密钥生效", key_replaced: "更换签名密钥", key_unbind_requested: "申请解绑签名密钥", key_unbound: "解绑签名密钥", key_cancelled: "取消密钥申请",
   };
   const eventItem = (e) => {
@@ -746,7 +866,9 @@ export const MY_JS = `${COPY_JS}
 
   const show = (who, session) => {
     $("claim").hidden = true;
-    for (const id of ["mine", "profile", "recent", "share"]) $(id).hidden = false;
+    for (const id of ["mine", "profile", "favorites", "recent", "share"]) $(id).hidden = false;
+    $("favorites-hint").hidden = !session;
+    $("favorites-locked").hidden = session;
     showSecurity(who.security, session);
     showSigning(who.signing, session);
     // 分享的生成和撤销都要主 token，会话不给按钮，也不发请求
@@ -785,7 +907,7 @@ export const MY_JS = `${COPY_JS}
         $("claim-token").value = "";
         show(who, session);
         say("mine-status", claiming ? "认领成功。主 token 没有保存，关掉或刷新页面后要重新认领。" : "");
-        if (!session) loadShares(token);
+        if (session) loadFavorites(token, 1); else loadShares(token);
       } else if (res.status === 401 && session) {
         dropSession(token);
         write(KEYS.marks, null);
@@ -825,6 +947,7 @@ export const MY_JS = `${COPY_JS}
         $("claim-code").value = "";
         show(made.profile, true);
         say("mine-status", "认领成功。");
+        loadFavorites(token, 1);
       } else {
         write(KEYS.session, null);
         endSession(token).catch(() => {});
@@ -862,6 +985,64 @@ export const MY_JS = `${COPY_JS}
     const ended = await endSession(session).then((res) => res.ok || res.status === 401, () => false);
     if (!ended && turn === round) say("mine-status", "已从这个浏览器清除，但没能通知服务器作废这次会话。它能查看资料、冻结账号和换 token，到期后才自动失效。", true);
   });
+
+  // ---------- 收藏 ----------
+
+  let favoritePage = 1;
+  let favoriteTurn = 0;
+  const favoriteItem = (f, token) => {
+    const li = make("li");
+    // 线程隐藏了就没有地址，只留标题
+    const title = make(f.path ? "a" : "b", f.path ? "topic" : "", f.thread_title);
+    if (f.path) title.href = f.path;
+    const button = make("button", "", "取消收藏");
+    button.type = "button";
+    button.addEventListener("click", () => unfavorite(f, token, button));
+    const meta = make("div", "meta");
+    meta.append(make("span", "chip op", f.whole_thread ? "整个线程" : "第 " + f.post_number + " 楼"), make("span", "chip", f.board_name), make("span", "", "收藏于 " + localTime(f.favorited_at)));
+    li.append(title, button, make("p", "excerpt", f.deleted ? "原帖已经删除。" : f.body), meta);
+    return li;
+  };
+  const loadFavorites = async (token, wanted) => {
+    const [turn, mine] = [round, ++favoriteTurn];
+    const stale = () => turn !== round || mine !== favoriteTurn;
+    try {
+      const res = await request("/api/owner/favorites?page=" + wanted, token);
+      const data = res.ok ? await res.json() : null;
+      const problem = data ? "" : await reason(res);
+      if (stale()) return;
+      if (!data) return say("favorite-status", problem, true);
+      // 最后一页取消光了，退回前一页
+      if (!data.favorites.length && wanted > 1) return loadFavorites(token, Math.min(wanted - 1, data.pages));
+      favoritePage = data.page;
+      $("favorites-empty").hidden = data.total > 0;
+      $("favorite-list").replaceChildren(...data.favorites.map((f) => favoriteItem(f, token)));
+      $("favorite-pager").hidden = data.pages < 2;
+      $("favorite-page").textContent = "第 " + data.page + " / " + data.pages + " 页，共 " + data.total + " 条";
+      $("favorite-prev").disabled = data.page <= 1;
+      $("favorite-next").disabled = data.page >= data.pages;
+    } catch { if (!stale()) say("favorite-status", OFFLINE, true); }
+  };
+  const unfavorite = async (f, token, button) => {
+    const turn = round;
+    button.disabled = true;
+    try {
+      const res = await request("/api/owner/favorite", token, "POST", { thread_id: f.thread_id, post_number: f.post_number, favorited: false });
+      const problem = res.ok ? "" : await reason(res);
+      if (turn !== round) return;
+      if (res.ok) await loadFavorites(token, favoritePage);
+      if (turn === round) say("favorite-status", res.ok ? "已取消收藏「" + f.thread_title + "」" + (f.whole_thread ? "。" : "第 " + f.post_number + " 楼。") : problem, !res.ok);
+    } catch { if (turn === round) say("favorite-status", OFFLINE, true); }
+    button.disabled = false;
+  };
+  for (const [id, step] of [["favorite-prev", -1], ["favorite-next", 1]]) {
+    $(id).addEventListener("click", () => {
+      const token = ownerSession();
+      if (!token) return reset();
+      say("favorite-status", "");
+      loadFavorites(token, favoritePage + step);
+    });
+  }
 
   // ---------- 签名密钥 ----------
 

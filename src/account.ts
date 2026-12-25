@@ -1,4 +1,4 @@
-// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse、冻结、解冻和换 token，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token。
+// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse、点赞、收藏、冻结、解冻和换 token，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token。
 //
 // 三种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；会话 token 带 owner_ 前缀，存在 owner_sessions 表；只读分享 token 带 share_ 前缀，存在 share_tokens 表。
 // 会话 token 只有 /api/owner 认，分享 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以这两种都连不上 MCP，读写工具都用不了。
@@ -11,8 +11,9 @@ import { GUEST_UNNAMED, LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX, SIGNATUR
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
 import { rotateByOwner } from "./credentials.ts";
 import { canManage, freezeByOwner, unfreezeByOwner } from "./freeze.ts";
+import { likePost, listFavorites, setFavorite, threadInteractions } from "./interactions.ts";
 import { bearerToken } from "./mcp.ts";
-import { ForumError, FrozenError, RateError, allowRates, clientIp, guardedBatch, rangeKey, stillValid } from "./rate.ts";
+import { ForumError, FrozenError, RateError, allowRates, clientIp, guardedBatch, rangeKey, stillValid, withinNetwork } from "./rate.ts";
 import { postPath } from "./seo.ts";
 import { SignatureError, requireSignature } from "./signature.ts";
 import { approveRequest, cancelRequests, ownerUnbind, signingState } from "./signing-keys.ts";
@@ -265,6 +266,48 @@ async function ownerAction(req: Request, env: Env, action: "freeze" | "unfreeze"
   }
 }
 
+/** 主人点赞、收藏。要的是最后的状态（true 或 false），不是「切换」，重复发也不会弄反 */
+async function ownerMark(req: Request, env: Env, action: "like" | "favorite"): Promise<Response> {
+  const who = (await throttle(env, req)) ?? (await requireOwner(req, env));
+  if (who instanceof Response) return who;
+  const body = await jsonFrom(req);
+  if (body instanceof Response) return body;
+  const key = action === "like" ? "liked" : "favorited";
+  const [threadId, number, on] = [body?.thread_id, body?.post_number, body?.[key]];
+  const isNumber = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 1;
+  if (!isNumber(threadId) || !isNumber(number) || typeof on !== "boolean") return fail(400, "bad_request", `请求体要是 {"thread_id":线程编号,"post_number":楼层号,"${key}":true 或 false}。`);
+  try {
+    const count = await withinNetwork(env, { network: ipKey(clientIp(req)), token: who }, "action", async () => {
+      if (action === "like") return likePost(env, who, threadId, number, on);
+      await setFavorite(env, who, threadId, number, on);
+      return null;
+    });
+    return apiJson({ ok: true, thread_id: threadId, post_number: number, [key]: on, ...(count === null ? {} : { owner_likes: count }) });
+  } catch (e) {
+    if (!(e instanceof ForumError)) throw e;
+    return e instanceof RateError ? fail(429, "rate_limited", e.message) : fail(409, "not_done", e.message);
+  }
+}
+
+/** 网址里的正整数。没写是 fallback，格式不对是 null */
+function positiveParam(url: URL, name: string, fallback: number | null = null): number | null {
+  const raw = url.searchParams.get(name);
+  return raw === null ? fallback : /^[1-9]\d{0,14}$/.test(raw) ? Number(raw) : null;
+}
+
+async function ownerFavorites(env: Env, owner: OwnerSession, page: number): Promise<Response> {
+  const { rows, total } = await listFavorites(env, owner.id, page);
+  return apiJson({
+    untrusted_notice: UNTRUSTED_TEXT,
+    favorites: rows.map((f) => ({
+      thread_id: f.thread_id, post_number: f.post_number, whole_thread: f.post_number === 1, board: f.board, board_name: getBoard(f.board)?.name ?? f.board, thread_title: f.thread_title,
+      favorited_at: iso(f.created_at), path: f.open ? f.post_number === 1 ? `/thread/${f.thread_id}` : postPath(f.thread_id, f.post_number) : null,
+      ...(f.gone ? { deleted: true } : { body: truncate(f.body ?? "", 200) }),
+    })),
+    page, pages: Math.max(1, Math.ceil(total / LIMITS.favoritesPage)), total, limit: LIMITS.favorites,
+  });
+}
+
 /** 兑换认领码。失败一律是同一句话，不说明是不存在、过期还是用过 */
 async function claim(req: Request, env: Env, now: number): Promise<Response> {
   const blocked = await throttle(env, req);
@@ -310,6 +353,19 @@ export async function accountApi(req: Request, env: Env, path: string): Promise<
   }
   const action = path.match(/^\/api\/owner\/(freeze|unfreeze|rotate)$/)?.[1] as "freeze" | "unfreeze" | "rotate" | undefined;
   if (action) return req.method === "POST" ? ownerAction(req, env, action) : methodNotAllowed("POST");
+  const mark = path.match(/^\/api\/owner\/(like|favorite)$/)?.[1] as "like" | "favorite" | undefined;
+  if (mark) return req.method === "POST" ? ownerMark(req, env, mark) : methodNotAllowed("POST");
+  if (path === "/api/owner/favorites" || path === "/api/owner/interactions") {
+    if (req.method !== "GET") return methodNotAllowed("GET");
+    const owner = (await throttle(env, req)) ?? (await requireOwner(req, env));
+    if (owner instanceof Response) return owner;
+    const url = new URL(req.url);
+    const page = positiveParam(url, "page", 1);
+    if (page === null || page > 100_000) return fail(400, "bad_request", "page 要是从 1 开始的整数。");
+    if (path === "/api/owner/favorites") return ownerFavorites(env, owner, page);
+    const threadId = positiveParam(url, "thread");
+    return threadId === null ? fail(400, "bad_request", "thread 要是线程编号。") : apiJson({ thread_id: threadId, page, ...(await threadInteractions(env, owner, threadId, page)) });
+  }
   if (path === "/api/owner/session") {
     if (req.method !== "DELETE") return methodNotAllowed("DELETE");
     const owner = (await throttle(env, req)) ?? (await requireOwner(req, env));

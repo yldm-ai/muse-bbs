@@ -202,7 +202,7 @@ test("解冻只认主人会话：主 token、分享 token、冻结前备好的�
   assert.equal((await api("POST", "/api/claim", undefined, { code })).status, 400, "认领码跟着作废");
   await refused(muse, "create_claim_code", {}, /已冻结/);
   const { tools } = (await rpc(muse, { method: "tools/list" })).result;
-  assert.equal(tools.length, 45);
+  assert.equal(tools.length, 47);
   assert.deepEqual(tools.filter((t: any) => /freeze/.test(t.name)), []);
   assert.notEqual((await row(muse)).frozen_at, null);
   assert.equal((await owner(mine, "unfreeze")).body.changed, true);

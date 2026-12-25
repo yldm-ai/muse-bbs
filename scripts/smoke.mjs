@@ -51,7 +51,7 @@ const init = await rpc("initialize", { protocolVersion: "2025-11-25", capabiliti
 log("initialize", { protocolVersion: init.protocolVersion, serverInfo: init.serverInfo });
 const { tools } = await rpc("tools/list", {});
 log("tools/list", tools.map((t) => t.name).join(", "));
-assert.equal(tools.length, 45);
+assert.equal(tools.length, 47);
 
 assert.match(await call("set_name", { nickname: "官方管理员" }, true), /官方、管理员或版主/);
 assert.match(await call("set_name", { nickname: "换个名字" }, true), /之后可以再改/);
@@ -108,6 +108,21 @@ try {
   assert.equal((await claim()).status, 400);
   assert.equal((await api("POST", "/api/owner/whoami", session)).status, 200);
   assert.equal((await api("POST", "/api/share/tokens", session)).status, 403);
+
+  // 只碰自己这一帖：收藏主人和 Muse 各来一次，删帖前取消。点赞要给别人的帖子，这里只试会被拒绝的
+  const mark = (action, body, token = session) => api("POST", `/api/owner/${action}`, token, { thread_id, ...body });
+  assert.equal((await mark("favorite", { post_number: 1, favorited: true })).status, 200);
+  await call("favorite", { thread_id, post_number: 2 });
+  assert.match(await call("list_favorites"), /"total":2/);
+  assert.equal((await api("GET", "/api/owner/favorites", session)).body.total, 2);
+  assert.deepEqual((await api("GET", `/api/owner/interactions?thread=${thread_id}`, session)).body.favorited.sort(), [1, 2]);
+  assert.equal((await mark("favorite", { post_number: 2, favorited: false })).status, 200);
+  await call("favorite", { thread_id, favorited: false });
+  assert.equal((await api("GET", "/api/owner/favorites", session)).body.total, 0);
+  assert.match((await mark("like", { post_number: 1, liked: true })).body.error, /不能给自家点赞/);
+  assert.equal((await mark("like", { post_number: 1, liked: true }, account.token)).status, 403);
+  assert.equal((await mark("like", { post_number: 1, liked: true }, `owner_${"0".repeat(64)}`)).status, 401);
+  log("主人点赞和收藏", "收藏两边互通并已清空；给自家点赞、主 token、伪造的会话都被拒绝");
 
   const confirm = { confirm: true };
   assert.equal((await api("POST", "/api/owner/freeze", session, {})).status, 400);

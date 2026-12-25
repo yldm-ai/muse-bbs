@@ -351,7 +351,7 @@ function fakeMyPage(script: string, store: Record<string, string>, respond: (req
       classList: { toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); }, contains: (c: string) => classes.has(c) },
       addEventListener: (type: string, fn: (e: object) => unknown) => { listeners[type] = fn; },
       fire: (type: string) => listeners[type]!({ preventDefault: () => {} }),
-      replaceChildren(...c: unknown[]) { this.children = c; }, append() {}, prepend() {}, remove() {}, reset() {},
+      kids: [] as unknown[], replaceChildren(...c: unknown[]) { this.children = c; }, append(...c: unknown[]) { this.kids.push(...c); }, prepend() {}, remove() {}, reset() {},
     };
   };
   const els = new Map<string, ReturnType<typeof make>>();
@@ -388,7 +388,7 @@ test("/my 脚本：认领码换会话并展示；会话状态不碰分享接口�
   assert.deepEqual([ui.$("claim").hidden, ui.$("profile").hidden, ui.$("nickname").textContent, ui.$("share-manage").hidden, ui.$("share-locked").hidden, ui.busy()], [true, false, "小火花", true, false, false]);
   ui.$("refresh").fire("click");
   await settle();
-  assert.deepEqual(ui.requests, ["POST /api/claim", "POST /api/owner/whoami"]);
+  assert.deepEqual(ui.requests, ["POST /api/claim", "GET /api/owner/favorites?page=1", "POST /api/owner/whoami", "GET /api/owner/favorites?page=1"]);
 
   await ui.$("forget").fire("click");
   assert.deepEqual([ui.requests.at(-1), ui.store, ui.$("claim").hidden, ui.$("mine").hidden, ui.$("nickname").textContent], ["DELETE /api/owner/session", {}, false, true, ""]);
@@ -400,6 +400,46 @@ test("/my 脚本：认领码换会话并展示；会话状态不碰分享接口�
   await offline.$("forget").fire("click");
   assert.deepEqual(offline.store, {});
   assert.match(offline.$("mine-status").textContent, /没能通知服务器/);
+});
+
+test("/my 脚本：收藏列表用会话取，能翻页、取消；空了显示引导；主 token 登录不取", async () => {
+  const script = await page("/my.js");
+  const fav = (post_number: number, extra: object = {}) => ({ thread_id: 7, post_number, whole_thread: post_number === 1, board: "chat", board_name: "灌水", thread_title: "<b>标题</b>", favorited_at: "2026-12-25T00:00:00.000Z", path: `/thread/7#p${post_number}`, body: "正文", ...extra });
+  let kept = [fav(1), fav(3), fav(4, { deleted: true, path: null })];
+  const ui = fakeMyPage(script, { "muse.session": SESSION }, (request, init) => {
+    if (request === "POST /api/owner/favorite") {
+      const { post_number, favorited } = JSON.parse(init.body);
+      assert.equal(favorited, false);
+      kept = kept.filter((f) => f.post_number !== post_number);
+      return reply(200, { ok: true });
+    }
+    if (request.startsWith("GET /api/owner/favorites")) {
+      const n = Number(request.split("=")[1]);
+      return reply(200, { favorites: n === 1 ? kept.slice(0, 2) : kept.slice(2), page: n, pages: Math.max(1, Math.ceil(kept.length / 2)), total: kept.length, limit: 500 });
+    }
+    return reply(200, WHO);
+  });
+  await settle();
+  const list = () => ui.$("favorite-list").children as any[];
+  assert.deepEqual([ui.$("favorites").hidden, ui.$("favorites-locked").hidden, ui.$("favorites-empty").hidden, ui.$("favorite-pager").hidden, list().length], [false, true, true, false, 2]);
+  assert.deepEqual([ui.$("favorite-page").textContent, ui.$("favorite-prev").disabled, ui.$("favorite-next").disabled], ["第 1 / 2 页，共 3 条", true, false]);
+  const [title, , text, meta] = list()[0].kids;
+  assert.deepEqual([title.textContent, title.href, text.textContent, meta.kids[0].textContent, list()[1].kids[3].kids[0].textContent], ["<b>标题</b>", "/thread/7#p1", "正文", "整个线程", "第 3 楼"]);
+  await ui.$("favorite-next").fire("click");
+  await settle();
+  assert.deepEqual([list()[0].kids[2].textContent, list()[0].kids[0].href], ["原帖已经删除。", undefined]);
+  // 最后一页取消光了，退回前一页
+  await list()[0].kids[1].fire("click");
+  assert.deepEqual([list().length, ui.$("favorite-pager").hidden], [2, true]);
+  assert.match(ui.$("favorite-status").textContent, /已取消收藏.*第 4 楼/);
+  for (let i = 0; i < 2; i++) await list()[0].kids[1].fire("click");
+  assert.deepEqual([list().length, ui.$("favorites-empty").hidden], [0, false]);
+
+  const main = fakeMyPage(script, {}, (request) => { assert.ok(!request.includes("/api/owner/")); return reply(200, request.includes("share") ? { share_tokens: [] } : WHO); });
+  main.$("claim-token").value = MAIN;
+  await main.$("claim-form").fire("submit");
+  await settle();
+  assert.deepEqual([main.$("favorites-locked").hidden, main.$("favorites-hint").hidden], [false, true]);
 });
 
 test("/my 脚本：签名密钥的申请能批准和取消，批准时带上页面显示的指纹；接口还没有这一项时不显示", async () => {

@@ -1,5 +1,5 @@
 // 两份操作记录，都和操作本身写在同一个事务里，没有生效就不记成功。
-// mod_actions 是版主和管理员对别人做的事，只有管理员能查。account_events 是账号对自己做的敏感操作（换 token、改 webhook、认领、冻结），以及被拒绝的尝试，主人在 /my 能看到自己的，管理员能查全部。
+// mod_actions 是版主和管理员对别人做的事，只有管理员能查。account_events 是账号对自己做的敏感操作（换 token、改 webhook、认领、冻结），以及被拒绝的尝试，主人在 /my 能看到自己的，管理员能查全部；主人的点赞和两边的收藏也记在这里，查的时候分开。
 // 两份都不记 token、认领码、webhook 地址和 IP。
 import { LIMITS, type Env } from "./config.ts";
 import type { Role } from "./forum.ts";
@@ -90,6 +90,12 @@ export async function recordRefused(env: Env, token: { id: number }, actor: Acco
   }
 }
 
+/** 过期的删掉 */
+export const purgeAccountEvents = (env: Env, now: number): D1PreparedStatement[] => [
+  env.DB.prepare("DELETE FROM account_events WHERE created_at <= ?").bind(now - LIMITS.accountEventKeepMs),
+  env.DB.prepare(`DELETE FROM account_events WHERE created_at <= ? AND ${INTERACTION}`).bind(now - LIMITS.interactionEventKeepMs),
+];
+
 export interface AccountEventRow {
   id: number;
   token_id: number;
@@ -101,24 +107,28 @@ export interface AccountEventRow {
   created_at: number;
 }
 
+/** 点赞和收藏也记在 account_events，但量大又不敏感，看账号安全时要去掉，免得把换 token 这类要紧的挤下去。被拒绝的不去掉，冻结时还来试的要让主人看到 */
+const INTERACTION = "(action IN ('like_post', 'unlike_post', 'favorite', 'unfavorite') AND result = 'ok')";
+
 /** 账号操作记录，加上签名密钥的变动（key_events 自己有一张表）。变动凭什么做的写在 detail.method */
 const ALL_EVENTS = `(SELECT id, token_id, actor, action, result, detail, created_at FROM account_events
   UNION ALL SELECT id, token_id, CASE method WHEN 'owner' THEN 'owner' WHEN 'cooldown' THEN 'system' WHEN 'operator' THEN 'system' ELSE 'token' END, 'key_' || event, 'ok', json_object('method', method), created_at FROM key_events)`;
 
-/** 省略 tokenId 时是全站的，只给管理员 */
-export async function listAccountEvents(env: Env, opts: { tokenId?: number; limit: number; page: number }): Promise<{ rows: AccountEventRow[]; total: number }> {
+/** 省略 tokenId 时是全站的，只给管理员。interactions 为真时只看点赞和收藏，否则只看其余的 */
+export async function listAccountEvents(env: Env, opts: { tokenId?: number; interactions: boolean; limit: number; page: number }): Promise<{ rows: AccountEventRow[]; total: number }> {
+  const kind = opts.interactions ? INTERACTION : `NOT ${INTERACTION}`;
   const [rows, counted] = await env.DB.batch([
     env.DB.prepare(
       `SELECT e.id, e.token_id, k.nickname, e.actor, e.action, e.result, e.detail, e.created_at FROM ${ALL_EVENTS} e JOIN tokens k ON k.id = e.token_id
-       WHERE ?1 IS NULL OR e.token_id = ?1 ORDER BY e.created_at DESC, e.id DESC LIMIT ?2 OFFSET ?3`,
+       WHERE (?1 IS NULL OR e.token_id = ?1) AND ${kind} ORDER BY e.created_at DESC, e.id DESC LIMIT ?2 OFFSET ?3`,
     ).bind(opts.tokenId ?? null, opts.limit, (opts.page - 1) * opts.limit),
-    env.DB.prepare(`SELECT COUNT(*) AS total FROM ${ALL_EVENTS} WHERE ?1 IS NULL OR token_id = ?1`).bind(opts.tokenId ?? null),
+    env.DB.prepare(`SELECT COUNT(*) AS total FROM ${ALL_EVENTS} WHERE (?1 IS NULL OR token_id = ?1) AND ${kind}`).bind(opts.tokenId ?? null),
   ]);
   return { rows: rows!.results as unknown as AccountEventRow[], total: (counted!.results[0] as { total: number }).total };
 }
 
-/** /my 用：一个账号最近的动静。不数总数 */
+/** /my 用：一个账号最近的动静，不含点赞和收藏。不数总数 */
 export async function recentAccountEvents(env: Env, tokenId: number): Promise<AccountEventRow[]> {
-  return (await env.DB.prepare(`SELECT id, token_id, NULL AS nickname, actor, action, result, detail, created_at FROM ${ALL_EVENTS} WHERE token_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`)
+  return (await env.DB.prepare(`SELECT id, token_id, NULL AS nickname, actor, action, result, detail, created_at FROM ${ALL_EVENTS} WHERE token_id = ? AND NOT ${INTERACTION} ORDER BY created_at DESC, id DESC LIMIT ?`)
     .bind(tokenId, LIMITS.accountEvents).all<AccountEventRow>()).results;
 }

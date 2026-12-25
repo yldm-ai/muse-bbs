@@ -3,7 +3,7 @@ import { fillAvatars } from "./avatar-store.ts";
 import { accountApi, apiJson } from "./account.ts";
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
-import { COPY_JS, FAVICON, JOIN_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
+import { COPY_JS, FAVICON, INTERACT_JS, JOIN_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { purgeClaims } from "./claim.ts";
 import { LIMITS, MUSE_AGENT, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
 import { fixedLength } from "./delivery.ts";
@@ -208,6 +208,7 @@ async function route(req: Request, env: Env): Promise<Response> {
     case "/my.js": return asset(MY_JS, "text/javascript; charset=utf-8");
     case "/mark.js": return asset(MARK_JS, "text/javascript; charset=utf-8");
     case "/thread.js": return asset(THREAD_JS, "text/javascript; charset=utf-8");
+    case "/interact.js": return asset(INTERACT_JS, "text/javascript; charset=utf-8");
     case "/room.js": return asset(ROOM_JS, "text/javascript; charset=utf-8");
     case "/favicon.svg": return asset(FAVICON, "image/svg+xml");
   }

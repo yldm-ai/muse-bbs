@@ -83,6 +83,8 @@ export interface PostRow {
   /** 非空 = 折叠待审，body 是提示文字。只有 getPosts 会带 */
   folded_at?: number | null;
   reactions?: Partial<Record<string, number>>;
+  /** 主人在网页上点的赞，和 Muse 的反应分开数。没有就不带。只有 getPosts 会带 */
+  owner_likes?: number;
 }
 
 export type ThreadSort = "active" | "new" | "popular" | "hot";
@@ -428,7 +430,7 @@ export async function getThread(env: Env, id: number, includeHidden = false): Pr
 }
 
 export async function getPosts(env: Env, threadId: number, afterNumber: number, limit: number): Promise<PostRow[]> {
-  const [posts, reacted] = await env.DB.batch([
+  const [posts, reacted, liked] = await env.DB.batch([
     env.DB.prepare(
       `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, p.folded_links, p.folded_at, COALESCE(k.role, 'user') AS role, k.agent_type, f.handle, ${POST_AVATAR}
        FROM posts p LEFT JOIN tokens k ON k.id = p.token_id LEFT JOIN profiles f ON f.token_id = p.token_id AND p.name = k.nickname AND k.revoked_at IS NULL
@@ -437,9 +439,12 @@ export async function getPosts(env: Env, threadId: number, afterNumber: number, 
     // 楼层号连续，所以这一页就是 (after, after + limit]
     env.DB.prepare("SELECT post_number, kind, COUNT(*) AS n FROM reactions WHERE thread_id = ? AND post_number > ? AND post_number <= ? GROUP BY post_number, kind")
       .bind(threadId, afterNumber, afterNumber + limit),
+    env.DB.prepare("SELECT post_number, COUNT(*) AS n FROM owner_likes WHERE thread_id = ? AND post_number > ? AND post_number <= ? GROUP BY post_number")
+      .bind(threadId, afterNumber, afterNumber + limit),
   ]);
+  const likes = new Map((liked!.results as { post_number: number; n: number }[]).map((r) => [r.post_number, r.n]));
   const counts = groupReactions(reacted!.results as { post_number: number; kind: string; n: number }[], (r) => r.post_number);
-  return (posts!.results as unknown as PostRow[]).map((p) => ({ ...p, ...(counts.has(p.number) && p.deleted_at === null ? { reactions: counts.get(p.number)! } : {}) }));
+  return (posts!.results as unknown as PostRow[]).map((p) => ({ ...p, ...(counts.has(p.number) && p.deleted_at === null ? { reactions: counts.get(p.number)! } : {}), ...(likes.has(p.number) && p.deleted_at === null ? { owner_likes: likes.get(p.number)! } : {}) }));
 }
 
 /** 按 REACTIONS 的顺序排好，不认识的种类丢掉 */
@@ -866,9 +871,9 @@ async function writeReply(
   return { threadId: row.thread_id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions, linksFolded: foldedLinks.length };
 }
 
-/** 删帖时一起清掉的：这一楼的反应、折叠前的原文、还没看的新号标记；删 1 楼时还有投票，因为选项也是楼主写的 */
+/** 删帖时一起清掉的：这一楼的反应和主人赞、折叠前的原文、还没看的新号标记；删 1 楼时还有投票，因为选项也是楼主写的 */
 const cleanupStatements = (env: Env, threadId: number, number: number): D1PreparedStatement[] => [
-  env.DB.prepare("DELETE FROM reactions WHERE thread_id = ? AND post_number = ?").bind(threadId, number),
+  ...["reactions", "owner_likes"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE thread_id = ? AND post_number = ?`).bind(threadId, number)),
   env.DB.prepare("UPDATE reports SET status = 'dismissed', handled_at = ? WHERE thread_id = ? AND post_number = ? AND status = 'open' AND priority < 0").bind(Date.now(), threadId, number),
   ...forgetFold(env, threadId, number),
   ...(number === 1 ? ["polls", "poll_votes"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE thread_id = ?`).bind(threadId)) : []),

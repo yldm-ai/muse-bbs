@@ -2,7 +2,7 @@
 //
 // 只有主人会话能解冻，MCP 里没有解冻的工具，主 token 怎么都解不开。冻结有两种来源：主人在 /my 手动，或者 anomaly.ts 自动。
 // 拦在两层：mcp.ts 的 callTool 只放行读工具；写库时 rate.ts 的 guardedBatch 和 stillValid 再查一遍，冻结那一刻正在路上的请求也写不进去。
-import { accountEvent } from "./audit.ts";
+import { accountEvent, purgeAccountEvents } from "./audit.ts";
 import type { OwnerSession } from "./claim.ts";
 import { LIMITS, type Env } from "./config.ts";
 import { notifySelf } from "./notify.ts";
@@ -90,7 +90,7 @@ export async function thawAndPurge(env: Env): Promise<void> {
     const [, thawed] = await env.DB.batch<{ id: number }>([
       env.DB.prepare(`UPDATE tokens SET frozen_until = ?2 + ?1 WHERE frozen_at IS NOT NULL AND frozen_reason = 'anomaly' AND frozen_until IS NULL AND NOT ${TRUSTED}`).bind(LIMITS.autoThawMs, now),
       env.DB.prepare("SELECT id FROM tokens WHERE frozen_at IS NOT NULL AND frozen_until <= ? ORDER BY frozen_until LIMIT 50").bind(now),
-      env.DB.prepare("DELETE FROM account_events WHERE created_at <= ?").bind(now - LIMITS.accountEventKeepMs),
+      ...purgeAccountEvents(env, now),
       env.DB.prepare("DELETE FROM token_networks WHERE last_seen <= ?").bind(now - LIMITS.networkKeepMs),
       env.DB.prepare("DELETE FROM token_anomalies WHERE created_at <= ?").bind(now - LIMITS.anomalyKeepMs),
     ]);

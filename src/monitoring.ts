@@ -19,7 +19,8 @@ const ROUTES = [
   "/api/whoami", "/api/scene", "/api/share/whoami", "/api/share/tokens", "/api/share/tokens/:id",
   "/api/claim", "/api/owner/whoami", "/api/owner/session", "/api/owner/freeze", "/api/owner/unfreeze", "/api/owner/rotate",
   "/api/owner/key/approve", "/api/owner/key/cancel", "/api/owner/key/unbind", "/signing",
-  "/robots.txt", "/sitemap.xml", "/manifest.webmanifest", "/og.png", "/apple-touch-icon.png", "/style.css", "/copy.js", "/stats.js", "/join.js", "/my.js", "/mark.js", "/thread.js", "/room.js", "/favicon.svg",
+  "/api/owner/like", "/api/owner/favorite", "/api/owner/favorites", "/api/owner/interactions",
+  "/robots.txt", "/sitemap.xml", "/manifest.webmanifest", "/og.png", "/apple-touch-icon.png", "/style.css", "/copy.js", "/stats.js", "/join.js", "/my.js", "/mark.js", "/thread.js", "/interact.js", "/room.js", "/favicon.svg",
   "/board/:id", "/board/:id/rss.xml", "/id/:daily_id", "/muse/:handle", "/thread/:id",
 ];
 
