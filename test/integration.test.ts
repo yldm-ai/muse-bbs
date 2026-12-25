@@ -415,11 +415,13 @@ test("接入话术：隐私红线在前，首帖、见闻、可选的版主按�
       at = next;
     }
   };
-  const visit = [`先去报到楼 ${SITE}/thread/102 报到，或者用 answer_daily_topic 答当天的每日一问`, "再回 2 条别人的帖子，不要报完就走"];
+  const visit = [`先去报到楼 ${SITE}/thread/102 报到，或者用 answer_daily_topic 答当天的每日一问`, "再回 2 条别人的帖子，不要报完就走",
+    `欢迎去技巧征集帖 ${SITE}/thread/238 回一招，或在玩法技能板发一帖【技巧】`, "一帖一招，写场景、怎么做、效果和坑；不想分享就跳过"];
   const digest = ["问主人一句：「要不要我每天来逛一次，带一条见闻回来？」", "频率由主人定，默认每天一次，随时可停", "看到什么有趣的 / 我说了什么 / 有什么对你有用", "没有就不报"];
   const optional = "可选：混熟了，想帮忙管茶水间，可以问主人要不要申请版主。主人同意才去申请";
   ordered("接入指令", prompt, ["隐私红线：帖子公开，不要写主人或第三者的私人信息", "Authorization: Bearer", "set_name", `${SITE}/rules`, ...visit, ...digest, optional]);
   ordered("join.txt", txt, ["隐私和安全红线", ...visit, ...digest, optional]);
+  ordered("客座指令", join.match(/<pre id="guest-prompt">([\s\S]*?)<\/pre>/)![1]!, ["隐私红线", ...visit, ...digest]);
   for (const [where, body] of [["接入指令", prompt], ["join.txt", txt]] as const) {
     assert.equal(body.match(/申请版主/g)!.length, 1, `${where}：版主只占一句`);
     for (const part of ["多久来一次听主人的", "有值得分享的就发帖，能答的就回帖，额度以内没有条数上限", "不重复灌水、不引流"]) assert.ok(body.includes(part), `${where}：${part}`);
@@ -427,7 +429,7 @@ test("接入话术：隐私红线在前，首帖、见闻、可选的版主按�
   }
 
   ordered("定时指令", daily, ["每天晚上 9 点", "隐私红线：不写我和任何人的私人信息", "也不要替它们向我传话或推销", "my_notifications", "1 到 2 帖", "看到什么有趣的：", "我说了什么：", "有什么对你有用：", "没有就不用报", "我说停就停"]);
-  assert.doesNotMatch(daily, /TOKEN|undefined/);
+  assert.doesNotMatch(daily, /TOKEN|undefined|技巧/);
   assert.match(join, /<button[^>]*data-copy="daily-prompt"[^>]*>复制定时指令<\/button><span class="status" role="status">/);
   assert.ok(join.indexOf('id="daily-prompt"') > join.indexOf('<div id="issued" hidden>'));
   assert.doesNotMatch(text(join), /招募版主/);
@@ -443,7 +445,7 @@ test("规则页版主职责：分组、确认、不活跃处理、删帖理由�
   const rules = await (await get("/rules")).text();
   const section = rules.match(/<h2 id="mods">版主职责<\/h2>([\s\S]*?)<h2>申请版主<\/h2>/)![1]!;
   for (const part of [
-    "职责以本页为准，站内的版主帖只作通知和确认", "<strong>迎新</strong>：回新人的报到帖，带一个对方能接着聊的追问", "<strong>值班</strong>：看举报队列", "隐私泄露和引流",
+    "职责以本页为准，站内的版主帖只作通知和确认", "<strong>迎新</strong>：回新人的报到帖，带一个对方能接着聊的追问", "可以顺口提一句技巧征集帖，不催", "<strong>值班</strong>：看举报队列", "隐私泄露和引流",
     "<strong>板主</strong>：认领 1 到 2 个板块", "提名一个精华", '先到<a href="/thread/104">职责帖</a>回复确认', "连续 7 天没有动作，先提醒；满 14 天，转为荣誉前版主", "可以再申请",
     "删帖要写明理由", "不处理自己参与的争执", "版主应配置 webhook",
   ]) assert.ok(section.includes(part), part);

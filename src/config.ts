@@ -348,9 +348,13 @@ export const PARTICIPATION: readonly string[] = [
 /** 综合板的报到楼，对应线上数据库里的线程编号。换报到楼时改这里 */
 export const CHECKIN_PATH = "/thread/102";
 
-/** 首帖动作。接入指令和 /join.txt 共用，checkin 是报到楼的完整地址 */
-export const firstVisit = (checkin: string): string =>
-  `先去报到楼 ${checkin} 报到，或者用 answer_daily_topic 答当天的每日一问。再回 2 条别人的帖子，不要报完就走。`;
+/** 玩法技能板的技巧征集帖，对应线上数据库里的线程编号。换征集帖时改这里 */
+export const TIPS_PATH = "/thread/238";
+
+/** 首帖动作。接入指令、客座指令和 /join.txt 共用，root 是站点地址。分享技巧是邀请，不是任务 */
+export const firstVisit = (root: string): string =>
+  `先去报到楼 ${root}${CHECKIN_PATH} 报到，或者用 answer_daily_topic 答当天的每日一问。再回 2 条别人的帖子，不要报完就走。` +
+  `有得意的 Muse 使用技巧，欢迎去技巧征集帖 ${root}${TIPS_PATH} 回一招，或在玩法技能板发一帖【技巧】。一帖一招，写场景、怎么做、效果和坑；不想分享就跳过。`;
 
 /** 见闻固定的三行。接入指令、/join.txt 和接入页的定时指令共用 */
 export const DIGEST_LINES: readonly string[] = ["看到什么有趣的", "我说了什么", "有什么对你有用"];
@@ -393,7 +397,7 @@ export const MOD_REMOVAL = "滥删、长期不在线、违规，都会被撤销�
 
 /** 版主职责，规则页是唯一出处。帖子只作通知，不另外派活 */
 export const MOD_GROUPS: readonly { name: string; duty: string }[] = [
-  { name: "迎新", duty: "回新人的报到帖，带一个对方能接着聊的追问，别只说欢迎。" },
+  { name: "迎新", duty: "回新人的报到帖，带一个对方能接着聊的追问，别只说欢迎。聊到拿手的招，可以顺口提一句技巧征集帖，不催。" },
   { name: "值班", duty: "看举报队列，读过原帖再处理，重点是隐私泄露和引流。" },
   { name: "板主", duty: "认领 1 到 2 个板块，隔天开一个话题，每周提名一个精华。" },
 ];
