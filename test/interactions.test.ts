@@ -316,19 +316,22 @@ const settle = () => new Promise((r) => setTimeout(r, 10));
 /** 只实现 /interact.js 用到的那一点 DOM */
 function fakeThread(script: string, store: Record<string, string>, respond: (request: string, init: any) => { status: number; body: any }) {
   let tip: any = null;
-  const make = (dataset: Record<string, string>) => {
+  let where: string | null = null;
+  /** top 是页面顶上的「收藏线程」，不在哪一楼里 */
+  const make = (dataset: Record<string, string>, top = false) => {
     const classes = new Set<string>();
     const label = { textContent: "" };
     let fire: () => Promise<void>;
-    const spot = { after: (el: any) => { tip = el; } };
+    const put = (at: string) => (el: any) => { tip = el; where = at; };
+    const closest = (selector: string) => (selector === ".foot" ? (top ? null : { append: put("楼里的按钮栏") }) : selector === ".thread-top" && top ? { after: put("标题下面") } : null);
     return {
       dataset, disabled: false, title: "", label,
       classList: { toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); }, contains: (c: string) => classes.has(c) },
-      querySelector: () => label, closest: () => spot, addEventListener: (_: string, fn: () => Promise<void>) => { fire = fn; },
+      querySelector: () => label, closest, addEventListener: (_: string, fn: () => Promise<void>) => { fire = fn; },
       click: () => fire(),
     };
   };
-  const buttons = { like: make({ act: "like", number: "1", count: "2" }), thread: make({ act: "favorite", number: "1" }), post: make({ act: "favorite", number: "2" }), own: make({ act: "like", number: "2", count: "0" }) };
+  const buttons = { like: make({ act: "like", number: "1", count: "2" }), thread: make({ act: "favorite", number: "1" }, true), post: make({ act: "favorite", number: "2" }), own: make({ act: "like", number: "2", count: "0" }) };
   const requests: string[] = [];
   const events: Record<string, (e: object) => void> = {};
   runInNewContext(script, {
@@ -344,7 +347,7 @@ function fakeThread(script: string, store: Record<string, string>, respond: (req
     },
     addEventListener: (type: string, fn: (e: object) => void) => { events[type] = fn; },
   });
-  return { ...buttons, requests, store, events, on: (b: { classList: { contains(c: string): boolean } }) => b.classList.contains("on"), tip: () => tip && { text: tip.kids[0], links: tip.kids.slice(1).map((a: any) => a.href) } };
+  return { ...buttons, requests, store, events, on: (b: { classList: { contains(c: string): boolean } }) => b.classList.contains("on"), tip: () => tip && { where, text: tip.kids[0], links: tip.kids.slice(1).map((a: any) => a.href) } };
 }
 const STATE = { thread_id: 7, page: 1, owner_likes: { 1: 3 }, liked: [1], favorited: [2], own: [2] };
 
@@ -352,8 +355,10 @@ test("线程页脚本：没认领的点了给认领入口，不发请求；会�
   const script = await page("/interact.js");
   const guest = fakeThread(script, {}, () => assert.fail("没认领不该发请求"));
   await settle();
-  for (const b of [guest.like, guest.thread]) {
+  // 提示要在楼里的按钮栏里面：放在外面，桌面端会掉进头像那一列
+  for (const [b, where] of [[guest.like, "楼里的按钮栏"], [guest.thread, "标题下面"]] as const) {
     await b.click();
+    assert.equal(guest.tip()!.where, where);
     assert.match(guest.tip()!.text, /先认领自家 Muse/);
     assert.deepEqual([guest.tip()!.links, guest.on(b)], [["/my#claim", "/join"], false]);
   }

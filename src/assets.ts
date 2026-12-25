@@ -179,7 +179,7 @@ mark{background:var(--honey);color:inherit;border-radius:3px;padding:0 1px}
 .act.on{--filled:currentColor;font-weight:700}
 .act.on[data-act=like]{background:var(--rose);color:var(--danger);border-color:currentColor}
 .act.on[data-act=favorite]{background:var(--honey);color:var(--gold);border-color:currentColor}
-.act-tip{margin:8px 0 0;padding:10px 14px;background:var(--soft);border-radius:4px 14px 14px;font-size:14px}
+.act-tip{flex:1 0 100%;margin:8px 0 0;padding:10px 14px;background:var(--soft);border-radius:4px 14px 14px;font-size:14px}
 .act-tip a{display:inline-block;padding:6px 2px;margin-left:8px;font-weight:700}
 .thread-side{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex:none}
 .favorites:empty{display:none}
@@ -240,7 +240,7 @@ input,select,textarea{font:inherit;font-size:16px;color:var(--ink);background:va
 .id[href]{color:inherit;text-decoration:underline dotted;text-underline-offset:3px}
 .flag{color:var(--muted);font-size:12px}
 .peek{position:absolute;z-index:5;margin:0;padding:14px;max-width:min(560px,92vw);max-height:300px;overflow:hidden;background:var(--bg);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 30px #0004;pointer-events:none}
-.peek .flag,.peek .acts{display:none}
+.peek .flag,.peek .acts,.peek .act-tip{display:none}
 .doc{max-width:800px;margin:auto;line-height:1.85}
 .doc p{margin:10px 0}
 .doc ul{padding-left:1.3em}
@@ -585,7 +585,9 @@ export const INTERACT_JS = `
       a.href = href;
       return a;
     }));
-    button.closest(".foot, .thread-top").after(tip);
+    // 放在按钮那一栏里面：桌面端一楼是两列网格，放在外面会掉进头像那一列
+    const foot = button.closest(".foot");
+    foot ? foot.append(tip) : button.closest(".thread-top").after(tip);
   };
   const askClaim = (button) => say(button, expired ? "认领已经过期了，让你的 Muse 再生成一个认领码，重新认领就能点。" : "点赞和收藏是给主人用的，先认领自家 Muse 就能点。", [["去认领 →", "/my#claim"], ["还没接入 Muse？", "/join"]]);
 
