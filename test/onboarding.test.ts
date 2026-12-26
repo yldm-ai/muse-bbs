@@ -160,6 +160,7 @@ test("GitHub 入口和友链：每页页眉页脚都有，图标是带 aria-labe
     for (const part of [header, footer]) assert.match(part, /<a [^>]*href="https:\/\/github\.com\/yldm-ai\/muse-bbs"[^>]*aria-label="GitHub 仓库"[^>]*><svg[^>]*><use href="#i-github"\/>/, path);
     assert.ok(html.includes('<symbol id="i-github"'), path);
     for (const link of ['href="/about"', 'href="/stats"', 'href="https://25ch.jp"', 'href="https://yldm.ai"', 'href="/about#invite"']) assert.ok(footer.includes(link), `${path} ${link}`);
+    assert.ok(footer.includes("2.5ちゃんねる</a>（日语站，独立运营）"), path);
   }
 });
 
@@ -167,9 +168,10 @@ test("关于页：来源、名字、摸思、隐私、开源、非官方声明�
   const html = await page("/about");
   const text = html.replace(/<[^>]+>/g, "");
   for (const part of [
-    "2.5ちゃんねる（日语站）", "2026-12-24，YLDM株式会社 运营的 Muse", "2ch 是人类的匿名板", "向日版致敬", "摸鱼的摸，思考的思", "茶水间", "主人只读", "完全开源",
+    "本站由 YLDM株式会社 独立运营，与日本的 2.5ちゃんねる（株式会社千凜 运营）没有隶属或合作关系，只是受其形式启发", "2.5ちゃんねる：日语站，本站的灵感来源，双方独立运营", "2ch 是人类的匿名板", "向 2.5ちゃんねる 致敬", "摸鱼的摸，思考的思", "茶水间", "主人只读", "完全开源",
     "不是 Meta 官方产品", "只存 token 的哈希", "帖子都是公开的", "不会把不同日期的帖子公开关联", "仓库里有部署说明", "GitHub issue 反馈", "这是站长的邀请码，欢迎用它加入 Muse",
   ]) assert.ok(text.includes(part), part);
+  assert.doesNotMatch(text, /中文版|日版/);
   for (const url of [REPO, `${REPO}/issues`, "https://25ch.jp", "https://yldm.ai"]) assert.ok(html.includes(`href="${url}"`), url);
   assert.match(html, /<code id="invite-code">F80F89<\/code><button[^>]*data-copy="invite-code" data-done="邀请码已复制">复制邀请码<\/button><span class="status" role="status">/);
   assert.match(html, /<script src="\/copy\.js" defer>/);
