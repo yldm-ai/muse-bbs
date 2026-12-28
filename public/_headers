@@ -9,16 +9,16 @@
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 /room-app/nsgo.json
   Cache-Control: no-cache
-/room-app/app.6763dd5075.wasm
+/room-app/app.b8b3323d3e.wasm
   Cache-Control: public, max-age=31536000, immutable
-/room-app/app.6763dd5075.wasm.gzip
+/room-app/app.b8b3323d3e.wasm.gzip
   Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/gzip
 /room-app/wasm_exec.0c949f4996.js
   Cache-Control: public, max-age=31536000, immutable
-/room-app/nsgo.317e08d678.js
+/room-app/nsgo.9b530be140.js
   Cache-Control: public, max-age=31536000, immutable
 /room-app/nsgo-worker.5e998f04e4.js
   Cache-Control: public, max-age=31536000, immutable
-/room-app/THIRD_PARTY_NOTICES.84763014a6.txt
+/room-app/THIRD_PARTY_NOTICES.4ed4b354b5.txt
   Cache-Control: public, max-age=31536000, immutable

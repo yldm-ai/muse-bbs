@@ -1,14 +1,14 @@
 {
   "version": "0.1.0",
   "release": true,
-  "wasm": "app.6763dd5075.wasm",
-  "wasmSize": 15152839,
-  "wasmGzip": "app.6763dd5075.wasm.gzip",
-  "wasmGzipSize": 3941243,
+  "wasm": "app.b8b3323d3e.wasm",
+  "wasmSize": 16308629,
+  "wasmGzip": "app.b8b3323d3e.wasm.gzip",
+  "wasmGzipSize": 4205086,
   "exec": "wasm_exec.0c949f4996.js",
   "worker": "nsgo-worker.5e998f04e4.js",
-  "loader": "nsgo.317e08d678.js",
+  "loader": "nsgo.9b530be140.js",
   "resources": {
-    "THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.84763014a6.txt"
+    "THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.4ed4b354b5.txt"
   }
 }

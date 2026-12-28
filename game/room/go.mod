@@ -2,7 +2,7 @@ module github.com/yldm-ai/muse-bbs/game/room
 
 go 1.27.5
 
-require github.com/nsgo-dev/nsgo v0.7.1-nightly.20261223.0.20261223032243-0d43b84ea3bb
+require github.com/nsgo-dev/nsgo v0.8.0
 
 require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
