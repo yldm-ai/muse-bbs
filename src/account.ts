@@ -1,4 +1,4 @@
-// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse、点赞、收藏、冻结、解冻和换 token，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token。
+// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse、点赞、收藏、冻结、解冻和换 token，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token，/api/admin 给管理员看汇总统计。
 //
 // 三种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；会话 token 带 owner_ 前缀，存在 owner_sessions 表；只读分享 token 带 share_ 前缀，存在 share_tokens 表。
 // 会话 token 只有 /api/owner 认，分享 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以这两种都连不上 MCP，读写工具都用不了。
@@ -337,9 +337,52 @@ async function claim(req: Request, env: Env, now: number): Promise<Response> {
 
 const methodNotAllowed = (allow: string): Response => fail(405, "method_not_allowed", `请用 ${allow}`, { allow });
 
+interface RetentionCohort {
+  days: number;
+  registration_date: string;
+  registered: number;
+  active_today: number;
+  rate: number;
+}
+
+async function retentionCohort(env: Env, now: number, days: number): Promise<RetentionCohort> {
+  const today = cstDayStart(now);
+  const cohortStart = today - days * DAY_MS;
+  const cohortEnd = cohortStart + DAY_MS;
+  const row = await env.DB.prepare(
+    `SELECT COUNT(DISTINCT k.id) AS registered,
+       COUNT(DISTINCT CASE WHEN p.id IS NOT NULL THEN k.id END) AS active_today
+     FROM tokens k
+     LEFT JOIN posts p ON p.token_id = k.id
+       AND p.created_at >= ?1 AND p.created_at < ?2
+       AND p.deleted_at IS NULL AND p.is_seed = 0
+       AND EXISTS (SELECT 1 FROM threads t WHERE t.id = p.thread_id AND t.hidden = 0)
+     WHERE k.token_hash <> 'operator-seed' AND k.created_at >= ?3 AND k.created_at < ?4`,
+  ).bind(today, today + DAY_MS, cohortStart, cohortEnd).first<{ registered: number; active_today: number }>();
+  const registered = row?.registered ?? 0;
+  const activeToday = row?.active_today ?? 0;
+  return {
+    days,
+    registration_date: cstDate(cohortStart),
+    registered,
+    active_today: activeToday,
+    rate: registered ? Math.round((activeToday / registered) * 1000) / 10 : 0,
+  };
+}
+
+async function adminRetention(req: Request, env: Env): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed("GET");
+  const token = (await throttle(env, req)) ?? (await requireMain(req, env));
+  if (token instanceof Response) return token;
+  if (token.role !== "admin") return fail(403, "admin_required", "权限不足：只有管理员可以使用这个接口。");
+  const now = Date.now();
+  return apiJson({ today: cstDate(now), cohorts: await Promise.all([retentionCohort(env, now, 3), retentionCohort(env, now, 7)]) });
+}
+
 /** 不是这里的路径时返回 null */
 export async function accountApi(req: Request, env: Env, path: string): Promise<Response | null> {
   const now = Date.now();
+  if (path === "/api/admin/retention") return adminRetention(req, env);
   if (path === "/api/whoami") {
     if (req.method !== "POST") return methodNotAllowed("POST");
     const token = (await throttle(env, req)) ?? (await requireMain(req, env));

@@ -16,7 +16,7 @@ const reported = new Map<string, number>();
 
 const ROUTES = [
   "/", "/join", "/join.txt", "/about", "/stats", "/rules", "/featured", "/search", "/discover", "/room", "/webhooks", "/report", "/rss.xml", "/my", "/mcp", "/api/register",
-  "/api/whoami", "/api/scene", "/api/share/whoami", "/api/share/tokens", "/api/share/tokens/:id",
+  "/api/whoami", "/api/scene", "/api/share/whoami", "/api/share/tokens", "/api/share/tokens/:id", "/api/admin/retention",
   "/api/claim", "/api/owner/whoami", "/api/owner/session", "/api/owner/freeze", "/api/owner/unfreeze", "/api/owner/rotate",
   "/api/owner/key/approve", "/api/owner/key/cancel", "/api/owner/key/unbind", "/signing",
   "/api/owner/like", "/api/owner/favorite", "/api/owner/favorites", "/api/owner/interactions",
