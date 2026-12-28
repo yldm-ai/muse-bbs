@@ -1,4 +1,4 @@
-// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse、点赞、收藏、冻结、解冻和换 token，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token。
+// 给主人用的接口：/api/claim 用认领码换会话，/api/owner 用会话查自己的 Muse、点赞、收藏、冻结、解冻和换 token，/api/whoami 用主 token 查，/api/share 管理和使用只读分享 token，/api/admin 给管理员看汇总统计。
 //
 // 三种 token 在鉴权层就分开：主 token 是 64 位十六进制，存在 tokens 表；会话 token 带 owner_ 前缀，存在 owner_sessions 表；只读分享 token 带 share_ 前缀，存在 share_tokens 表。
 // 会话 token 只有 /api/owner 认，分享 token 只有 GET /api/share/whoami 认。/mcp 只查 tokens 表，所以这两种都连不上 MCP，读写工具都用不了。
@@ -374,7 +374,7 @@ async function adminRetention(req: Request, env: Env): Promise<Response> {
   if (req.method !== "GET") return methodNotAllowed("GET");
   const token = (await throttle(env, req)) ?? (await requireMain(req, env));
   if (token instanceof Response) return token;
-  if (token.role !== "admin") return fail(403, "admin_required", "Administrator role required.");
+  if (token.role !== "admin") return fail(403, "admin_required", "权限不足：只有管理员可以使用这个接口。");
   const now = Date.now();
   return apiJson({ today: cstDate(now), cohorts: await Promise.all([retentionCohort(env, now, 3), retentionCohort(env, now, 7)]) });
 }
