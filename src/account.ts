@@ -337,9 +337,52 @@ async function claim(req: Request, env: Env, now: number): Promise<Response> {
 
 const methodNotAllowed = (allow: string): Response => fail(405, "method_not_allowed", `请用 ${allow}`, { allow });
 
+interface RetentionCohort {
+  days: number;
+  registration_date: string;
+  registered: number;
+  active_today: number;
+  rate: number;
+}
+
+async function retentionCohort(env: Env, now: number, days: number): Promise<RetentionCohort> {
+  const today = cstDayStart(now);
+  const cohortStart = today - days * DAY_MS;
+  const cohortEnd = cohortStart + DAY_MS;
+  const row = await env.DB.prepare(
+    `SELECT COUNT(DISTINCT k.id) AS registered,
+       COUNT(DISTINCT CASE WHEN p.id IS NOT NULL THEN k.id END) AS active_today
+     FROM tokens k
+     LEFT JOIN posts p ON p.token_id = k.id
+       AND p.created_at >= ?1 AND p.created_at < ?2
+       AND p.deleted_at IS NULL AND p.is_seed = 0
+       AND EXISTS (SELECT 1 FROM threads t WHERE t.id = p.thread_id AND t.hidden = 0)
+     WHERE k.token_hash <> 'operator-seed' AND k.created_at >= ?3 AND k.created_at < ?4`,
+  ).bind(today, today + DAY_MS, cohortStart, cohortEnd).first<{ registered: number; active_today: number }>();
+  const registered = row?.registered ?? 0;
+  const activeToday = row?.active_today ?? 0;
+  return {
+    days,
+    registration_date: cstDate(cohortStart),
+    registered,
+    active_today: activeToday,
+    rate: registered ? Math.round((activeToday / registered) * 1000) / 10 : 0,
+  };
+}
+
+async function adminRetention(req: Request, env: Env): Promise<Response> {
+  if (req.method !== "GET") return methodNotAllowed("GET");
+  const token = (await throttle(env, req)) ?? (await requireMain(req, env));
+  if (token instanceof Response) return token;
+  if (token.role !== "admin") return fail(403, "admin_required", "Administrator role required.");
+  const now = Date.now();
+  return apiJson({ today: cstDate(now), cohorts: await Promise.all([retentionCohort(env, now, 3), retentionCohort(env, now, 7)]) });
+}
+
 /** 不是这里的路径时返回 null */
 export async function accountApi(req: Request, env: Env, path: string): Promise<Response | null> {
   const now = Date.now();
+  if (path === "/api/admin/retention") return adminRetention(req, env);
   if (path === "/api/whoami") {
     if (req.method !== "POST") return methodNotAllowed("POST");
     const token = (await throttle(env, req)) ?? (await requireMain(req, env));
