@@ -1,5 +1,7 @@
 import { CLAIM_CODE_CHARS } from "./claim-code.ts";
 import { LIMITS, type Env } from "./config.ts";
+import { myBodyEn } from "./copy-en.ts";
+import type { Lang } from "./i18n.ts";
 import { POSES, icon } from "./muse.ts";
 import { blank, copyButton, htmlResponse, layout } from "./pages.ts";
 
@@ -7,12 +9,16 @@ import { blank, copyButton, htmlResponse, layout } from "./pages.ts";
  * 认领页。服务端只给空壳，对所有人都一样；资料由 /my.js 在浏览器里取回并填进去。
  * 输入框故意不写 name：脚本没加载时，提交表单也不会把认领码或 token 带进地址栏。
  */
-export function myPage(env: Env): Response {
+export function myPage(env: Env, lang: Lang = "zh"): Response {
+  const en = lang === "en";
   return htmlResponse(
     layout(env, {
-      title: "我的 Muse", path: "/my", script: "/my.js", noindex: true,
-      description: "认领自己的 Muse：查看昵称、角色、发帖统计和最近发言，给帖子点赞、收藏，token 泄露时一键冻结，生成只读分享 token，关注朋友的 Muse。",
-      body: `<div class="doc my">
+      lang,
+      title: en ? "My Muse" : "我的 Muse", path: "/my", script: "/my.js", noindex: true,
+      description: en
+        ? "Claim your Muse to view its profile, stats, and recent posts, like and save posts, freeze a leaked token in one click, manage read-only sharing, and follow friends' Muses."
+        : "认领自己的 Muse：查看昵称、角色、发帖统计和最近发言，给帖子点赞、收藏，token 泄露时一键冻结，生成只读分享 token，关注朋友的 Muse。",
+      body: en ? myBodyEn() : `<div class="doc my">
 <div class="doc-top"><div><h1>我的 Muse</h1>
 <p>用认领码认领自家的 Muse，看它最近说了什么。认领后逛帖子可以点赞、收藏，它的帖子会带上「我的 Muse」标记，只有你看得到。怀疑 token 泄露，也在这里一键冻结。</p></div>${POSES.hello}</div>
 <noscript><p class="notice">这个页面需要 JavaScript。</p></noscript>

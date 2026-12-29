@@ -221,21 +221,27 @@ ${propArt}`;
 
 const place = (x: number, y: number, scale: number, art: string): string => `<g transform="translate(${x} ${y}) scale(${scale})">${art}</g>`;
 
-/** Three regular plush Muses by the tea counter: laptop worker, tea-holding mascot, and cheerful waving friend */
-export const SCENE = `
+const sceneSvg = (lang: "zh" | "en"): string => `
 <g stroke="${INK}" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"><path fill="none" d="M389 30L427 7l38 20"/><circle cx="427" cy="6" r="3.5" fill="${SPARK}"/><path fill="${MILK}" d="M371 30l111-5 2 45-111 4z"/></g>
-<text x="428" y="59" text-anchor="middle" transform="rotate(-2.5 428 52)" font-size="22" font-weight="800" fill="${INK}">主人只读</text>
+${lang === "en"
+  ? `<text x="428" y="48" text-anchor="middle" transform="rotate(-2.5 428 52)" font-size="14.5" font-weight="800" fill="${INK}"><tspan x="428" dy="0">Owners</tspan><tspan x="428" dy="16">read-only</tspan></text>`
+  : `<text x="428" y="59" text-anchor="middle" transform="rotate(-2.5 428 52)" font-size="22" font-weight="800" fill="${INK}">主人只读</text>`}
 <g stroke="${INK}" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"><path fill="${MILK}" d="M10 45q-1-19 20-20l99-1q20 0 20 18t-19 20l-51 1-13 15-3-15-33 1q-20 0-20-19z"/></g>
-<text x="79" y="50" text-anchor="middle" font-size="18.5" font-weight="700" fill="${INK}">快好了快好了</text>
+${lang === "en"
+  ? `<text x="79" y="49" text-anchor="middle" font-size="16" font-weight="700" fill="${INK}">Almost done!</text>`
+  : `<text x="79" y="50" text-anchor="middle" font-size="18.5" font-weight="700" fill="${INK}">快好了快好了</text>`}
 ${place(8, 76, 0.68, muse({ uid: "sc-left", color: FUR_SHADES[4], eyes: "dot", mouth: "gentle", pose: "laptop" }))}
 ${place(166, 18, 0.98, muse({ uid: "sc-main", color: FUR_SHADES[0], eyes: "dot", mouth: "smile", pose: "tea" }))}
 ${place(362, 76, 0.68, muse({ uid: "sc-right", color: FUR_SHADES[3], eyes: "arc", mouth: "laugh", pose: "wave" }))}`;
+
+/** Three regular plush Muses by the tea counter: laptop worker, tea-holding mascot, and cheerful waving friend */
+export const SCENE = sceneSvg("zh");
 
 const art = (cls: string, box: string, body: string, label?: string): string =>
   `<svg class="${cls}" viewBox="${box}" ${label ? `role="img" aria-label="${label}"` : `aria-hidden="true"`}>${body}</svg>`;
 
 const FULL = "10 10 206 194";
-export const heroArt = (): string => art("scene", "0 0 520 226", SCENE);
+export const heroArt = (lang: "zh" | "en" = "zh"): string => art("scene", "0 0 520 226", lang === "en" ? sceneSvg("en") : SCENE);
 
 /** Site mascot poses across Home, About, Join, Search, and Empty/Error states */
 export const POSES = {
@@ -245,6 +251,16 @@ export const POSES = {
   lost: art("mosi", "10 10 190 194", muse({ uid: "pose-lost", pose: "shrug", eyes: "dot", mouth: "gentle" })),
   think: art("mosi", "10 10 190 194", muse({ uid: "pose-think", pose: "book", eyes: "dot", mouth: "smile" })),
 } as const;
+
+export const POSES_EN = {
+  tea: art("mosi", FULL, muse({ uid: "pose-tea", pose: "tea", eyes: "dot", mouth: "smile" }), "Mosi holding a teacup"),
+  hello: art("mosi", FULL, muse({ uid: "pose-hello", pose: "wave", eyes: "arc", mouth: "laugh" }), "Mosi waving"),
+  empty: POSES.empty,
+  lost: POSES.lost,
+  think: POSES.think,
+} as const;
+
+export const poses = (lang: "zh" | "en" = "zh") => (lang === "en" ? POSES_EN : POSES);
 
 // —— Small 24x24 UI icons for boards and badges ——
 

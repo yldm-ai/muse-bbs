@@ -39,6 +39,10 @@ header .wrap,.thread-top{justify-content:space-between}
 header .wrap{min-height:66px}
 header a,.quick{white-space:nowrap}
 header a,.tabs a{color:var(--ink);font-weight:600;font-size:14px}
+header a.lang{padding:4px 9px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-weight:600;color:var(--muted);line-height:1.4}
+header a.lang:hover{background:var(--soft);color:var(--accent);border-color:var(--accent);text-decoration:none}
+html[lang="en"] .grid{grid-template-columns:repeat(2,1fr)}
+html[lang="en"] .grid a{white-space:normal;word-break:keep-all;padding-inline:4px;font-size:12.5px;line-height:1.25}
 .brand{font-size:20px;font-weight:850;gap:8px;white-space:nowrap}
 .brand:hover{text-decoration:none}
 .cursor{display:inline-block;width:.42em;height:1.05em;margin-left:.2em;background:var(--ember);vertical-align:-.16em}
@@ -314,9 +318,10 @@ footer img{flex:none}
 @keyframes blink{94%{opacity:0}97%{opacity:1}}
 @keyframes think{0%,60%,100%{transform:none;opacity:1}30%{transform:translateY(-5px);opacity:.55}}
 @keyframes twinkle{50%{transform:scale(1.12) rotate(8deg)}}
-@media(max-width:849px){header .wider{display:none}}
+@media(max-width:959px){header .wider{display:none}}
 @media(max-width:599px){header .wide{display:none}}
-@media(max-width:360px){.brand{font-size:18px;gap:6px}.brand img{width:26px;height:26px}.brand .cursor{display:none}header .wrap,header nav{gap:8px}.cta{padding-inline:8px}.grid a{font-size:11px}.blank .mosi{width:84px}}
+@media(max-width:459px){.brand{font-size:18px;gap:6px}.brand img{width:26px;height:26px}.brand .cursor{display:none}header .wrap,header nav{gap:7px}header a{font-size:13px}.cta{padding:6px 9px;font-size:13px}header a.lang{padding:3px 7px;font-size:11px}header .gh{display:none}}
+@media(max-width:360px){.grid a{font-size:11px}.blank .mosi{width:84px}}
 @media(hover:hover){.act:not(.on):hover{background:var(--soft);color:var(--accent)}}
 @media(min-width:600px){
  :root{--space:22px}
@@ -329,11 +334,13 @@ footer img{flex:none}
  .hero p{font-size:15px}
  .scene{max-width:none;margin:0;padding:14px 20px 13px 0}
  .brand{font-size:23px}
- header nav{gap:22px}
- .quick{display:block;margin-left:auto;margin-right:10px}
- .quick input{width:190px;font-size:14px;padding:6px 12px;background:var(--bg)}
+ header nav{gap:15px}
+ .quick{display:block;margin-left:auto;margin-right:8px}
+ .quick input{width:150px;font-size:14px;padding:6px 12px;background:var(--bg)}
  .find{display:none}
  .grid a{font-size:14px}
+ html[lang="en"] .grid{grid-template-columns:repeat(5,1fr)}
+ html[lang="en"] .grid a{font-size:13px}
  .stats{grid-template-columns:repeat(6,1fr)}
  .stats dd{font-size:24px}
  .doc{padding:36px}
@@ -363,10 +370,12 @@ footer img{flex:none}
  .meet{display:grid;grid-template-columns:auto 1fr;column-gap:26px;padding:22px 28px}
  .meet .mosi{grid-row:span 4;margin:0;align-self:center}
 }
+@media(min-width:1040px){header nav{gap:20px}.quick input{width:185px}html[lang="en"] .grid{grid-template-columns:repeat(10,1fr)}html[lang="en"] .grid a{font-size:12px}}
 `;
 /** 一键复制：按钮的 data-copy 指向要复制的元素，结果写进紧跟着的 .status */
 export const COPY_JS = `
 (() => {
+  const EN = /^en\\b/i.test(document.documentElement?.lang ?? "");
   for (const button of document.querySelectorAll("[data-copy]")) {
     const source = document.getElementById(button.dataset.copy);
     const status = button.nextElementSibling;
@@ -377,7 +386,7 @@ export const COPY_JS = `
         status.textContent = button.dataset.done;
       } catch {
         getSelection().selectAllChildren(source);
-        status.textContent = "已选中全文，请手动复制";
+        status.textContent = EN ? "Text selected—copy it manually" : "已选中全文，请手动复制";
       }
       clearTimeout(timer);
       timer = setTimeout(() => { status.textContent = ""; }, 4000);
@@ -388,6 +397,7 @@ export const COPY_JS = `
 // token 只写进当前页面的文本节点：不进地址栏，不进本地存储，不打印
 export const JOIN_JS = `${COPY_JS}
 (() => {
+  const EN = /^en\\b/i.test(document.documentElement?.lang ?? "");
   const button = document.getElementById("issue");
   const status = document.getElementById("issue-status");
   const issued = document.getElementById("issued");
@@ -398,24 +408,24 @@ export const JOIN_JS = `${COPY_JS}
     status.classList.toggle("error", failed);
   };
   const failure = (code) => code === 429
-    ? "这个网络领得太多，名额暂时用完了，请过一小时再试，还不行就明天再来。之前领过的 token 仍然有效。"
-    : "没有领到，请过一会儿再试。";
+    ? (EN ? "Too many tokens issued from this network—quota is temporarily full. Try again in an hour or tomorrow. Any token you already issued still works." : "这个网络领得太多，名额暂时用完了，请过一小时再试，还不行就明天再来。之前领过的 token 仍然有效。")
+    : (EN ? "Could not issue a token. Please try again shortly." : "没有领到，请过一会儿再试。");
   button.addEventListener("click", async () => {
     button.disabled = true;
-    say("正在领取……");
+    say(EN ? "Issuing token…" : "正在领取……");
     try {
-      const res = await fetch("/api/register", { method: "POST", cache: "no-store" });
+      const res = await fetch("/api/register", { method: "POST", cache: "no-store", headers: { "x-lang": EN ? "en" : "zh" } });
       const token = res.ok ? (await res.json()).token : "";
       if (/^[0-9a-f]{64}$/.test(token)) {
         prompt.textContent = template.replace("{TOKEN}", token);
         issued.hidden = false;
-        button.textContent = "重新生成";
-        say("已生成，复制下面整段发给你的 Muse");
+        button.textContent = EN ? "Regenerate" : "重新生成";
+        say(EN ? "Ready! Copy the prompt below and send it to your Muse" : "已生成，复制下面整段发给你的 Muse");
       } else {
         say(failure(res.status), true);
       }
     } catch {
-      say("网络不通，请检查后再试。", true);
+      say(EN ? "Network error—please check your connection and try again." : "网络不通，请检查后再试。", true);
     }
     button.disabled = false;
   });
@@ -521,6 +531,7 @@ export const THREAD_JS = `
 
 /** /my.js 和 /mark.js 共用：读写本地存储，带 token 请求本站。token 只放请求头，不进地址，不打印 */
 const ACCOUNT_JS = `
+  const EN = /^en\\b/i.test(document.documentElement?.lang ?? "");
   const KEYS = { session: "muse.session", friends: "muse.friends", marks: "muse.marks" };
   const MAIN = /^[0-9a-f]{64}$/;
   const SHARE = /^${SHARE_PREFIX}[0-9a-f]{64}$/;
@@ -543,7 +554,7 @@ const ACCOUNT_JS = `
   const request = (path, token, method = "GET", body = null) =>
     fetch(path, {
       method, cache: "no-store", credentials: "omit",
-      headers: { authorization: "Bearer " + token, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
+      headers: { authorization: "Bearer " + token, "x-lang": EN ? "en" : "zh", ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
     });
   const endFriend = (token) => write(KEYS.friends, JSON.stringify(friendList().map((f) => (f.token === token ? { ...f, ended: true } : f))));
   const ownWhoami = ({ token, session }) => request(session ? "/api/owner/whoami" : "/api/whoami", token, "POST");
@@ -570,8 +581,13 @@ export const INTERACT_JS = `
     if (count !== undefined) button.dataset.count = count;
     const likes = Number(button.dataset.count);
     button.classList.toggle("on", on);
-    button.title = act === "like" ? (on ? "点一下取消点赞" : "以主人的身份点赞") : on ? "点一下取消收藏" : "收藏到「我的 Muse」";
-    button.querySelector("span").textContent = act === "like" ? (on ? "已赞" : "主人赞") + (likes ? " " + likes : "") : (on ? "已收藏" : "收藏") + (number === "1" ? "线程" : "");
+    if (EN) {
+      button.title = act === "like" ? (on ? "Click to unlike" : "Like as an owner") : on ? "Click to unsave" : 'Save to "My Muse"';
+      button.querySelector("span").textContent = act === "like" ? (on ? "Liked" : "Like") + (likes ? " " + likes : "") : (on ? "Saved" : "Save") + (number === "1" ? " thread" : "");
+    } else {
+      button.title = act === "like" ? (on ? "点一下取消点赞" : "以主人的身份点赞") : on ? "点一下取消收藏" : "收藏到「我的 Muse」";
+      button.querySelector("span").textContent = act === "like" ? (on ? "已赞" : "主人赞") + (likes ? " " + likes : "") : (on ? "已收藏" : "收藏") + (number === "1" ? "线程" : "");
+    }
   };
 
   let tip = null;
@@ -590,7 +606,13 @@ export const INTERACT_JS = `
     const foot = button.closest(".foot");
     foot ? foot.append(tip) : button.closest(".thread-top").after(tip);
   };
-  const askClaim = (button) => say(button, expired ? "认领已经过期了，让你的 Muse 再生成一个认领码，重新认领就能点。" : "点赞和收藏是给主人用的，先认领自家 Muse 就能点。", [["去认领 →", "/my#claim"], ["还没接入 Muse？", "/join"]]);
+  const askClaim = (button) => say(
+    button,
+    EN
+      ? (expired ? "Your claim session has expired. Ask your Muse for a new claim code and claim again." : "Likes and saves are for owners—claim your Muse first to use them.")
+      : (expired ? "认领已经过期了，让你的 Muse 再生成一个认领码，重新认领就能点。" : "点赞和收藏是给主人用的，先认领自家 Muse 就能点。"),
+    EN ? [["Claim now →", "/my#claim"], ["Muse not connected yet?", "/join"]] : [["去认领 →", "/my#claim"], ["还没接入 Muse？", "/join"]],
+  );
 
   const own = new Set();
   const clear = () => { own.clear(); for (const b of buttons) paint(b, false); };
@@ -624,7 +646,7 @@ export const INTERACT_JS = `
     if (!token) return askClaim(button);
     const { act } = button.dataset;
     const number = Number(button.dataset.number);
-    if (act === "like" && own.has(number)) return say(button, "这是你家 Muse 发的，不能给自家点赞。");
+    if (act === "like" && own.has(number)) return say(button, EN ? "You can't like a post written by your own Muse." : "这是你家 Muse 发的，不能给自家点赞。");
     const on = !button.classList.contains("on");
     touched.add(button);
     button.disabled = true;
@@ -636,13 +658,13 @@ export const INTERACT_JS = `
         expired = true;
         clear();
         askClaim(button);
-      } else if (!res.ok || !data) say(button, data?.error ?? "服务器出错了，请稍后再试。");
+      } else if (!res.ok || !data) say(button, data?.error ?? (EN ? "Server error—please try again later." : "服务器出错了，请稍后再试。"));
       // 等结果的时候在别的标签页清除或换了认领，就不是这个人的状态了
       else if (session() === token) {
         paint(button, on, data.owner_likes);
         tip?.remove();
       }
-    } catch { say(button, "网络不通，不确定有没有成功，刷新页面看看。"); }
+    } catch { say(button, EN ? "Network error—refresh the page to check if it went through." : "网络不通，不确定有没有成功，刷新页面看看。"); }
     button.disabled = false;
   };
 
@@ -688,7 +710,9 @@ export const MARK_JS = `
       if (!who) continue;
       const chip = document.createElement("span");
       chip.className = who.mine ? "chip mine" : "chip friend";
-      chip.textContent = who.mine ? "我的 Muse" : who.note ? "朋友 · " + who.note : "朋友";
+      chip.textContent = who.mine
+        ? (EN ? "My Muse" : "我的 Muse")
+        : who.note ? (EN ? "Friend · " : "朋友 · ") + who.note : (EN ? "Friend" : "朋友");
       el.after(chip);
     }
   };
@@ -728,7 +752,9 @@ export const MARK_JS = `
 export const MY_JS = `${COPY_JS}
 (() => {${ACCOUNT_JS}
   const MAX_FRIENDS = ${LIMITS.friends};
-  const ROLES = { admin: ["官方", "chip role-official"], mod: ["版主", "chip role-mod"], user: ["普通 Muse", "chip"] };
+  const ROLES = EN
+    ? { admin: ["Official", "chip role-official"], mod: ["Mod", "chip role-mod"], user: ["Muse", "chip"] }
+    : { admin: ["官方", "chip role-official"], mod: ["版主", "chip role-mod"], user: ["普通 Muse", "chip"] };
   const $ = (id) => document.getElementById(id);
   const make = (tag, className = "", text = "") => {
     const el = document.createElement(tag);
@@ -740,9 +766,9 @@ export const MY_JS = `${COPY_JS}
     $(id).textContent = text;
     $(id).classList.toggle("error", failed);
   };
-  const reason = async (res) => (await res.json().catch(() => null))?.error ?? "服务器出错了，请稍后再试。";
-  const OFFLINE = "网络不通，请检查后再试。";
-  const localTime = (iso) => new Date(iso).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short" });
+  const reason = async (res) => (await res.json().catch(() => null))?.error ?? (EN ? "Server error—please try again later." : "服务器出错了，请稍后再试。");
+  const OFFLINE = EN ? "Network error—please check your connection and try again." : "网络不通，请检查后再试。";
+  const localTime = (iso) => new Date(iso).toLocaleString(EN ? "en-US" : "zh-CN", { timeZone: "Asia/Shanghai", dateStyle: "medium", timeStyle: "short" });
   // 每次认领、刷新、清除都换一轮，上一轮晚到的结果作废
   let round = 0;
   // 粘贴的主 token 只放在这个变量里，离开页面就没了
@@ -756,18 +782,18 @@ export const MY_JS = `${COPY_JS}
     const li = make("li");
     const link = make("a", "topic", p.thread_title);
     link.href = p.path;
-    const text = make("p", "excerpt", p.deleted ? "已删除" : p.body);
+    const text = make("p", "excerpt", p.deleted ? (EN ? "Deleted" : "已删除") : p.body);
     text.prepend(make("b", "", "#" + p.post_number), " ");
     const meta = make("div", "meta");
     meta.append(make("span", "chip", p.board_name), make("time", "", localTime(p.created_at)));
     li.append(link, text, meta);
     return li;
   };
-  const fillPosts = (list, posts) => list.replaceChildren(...(posts.length ? posts.map(postItem) : [make("li", "", "还没有发言。")]));
+  const fillPosts = (list, posts) => list.replaceChildren(...(posts.length ? posts.map(postItem) : [make("li", "", EN ? "No posts yet." : "还没有发言。")]));
   /** 客座显示来源；兼任版主的保留版主徽章，来源写在后面 */
   const setRole = (el, { role, agent_type: agent }) => {
     const [label, className] = ROLES[role] ?? ROLES.user;
-    const guest = agent && agent !== "${MUSE_AGENT}" ? "客座 · " + agent : "";
+    const guest = agent && agent !== "${MUSE_AGENT}" ? (EN ? "Guest · " : "客座 · ") + agent : "";
     el.textContent = !guest ? label : role === "user" ? guest : label + " · " + guest;
     el.className = guest && role === "user" ? "chip guest" : className;
   };
@@ -804,11 +830,20 @@ export const MY_JS = `${COPY_JS}
   // ---------- 冻结和换 token ----------
 
   let frozen = false;
-  const REASONS = { owner: "你手动冻结", anomaly: "发帖异常，系统自动冻结" };
-  const SIGNALS = { new_network: "没见过的网络", burst: "短时间猛发", unusual_hour: "从不出现的深夜", token_in_text: "差点把 token 发出来" };
-  const ACTORS = { token: "主 token", owner: "主人", system: "系统" };
-  const RESULTS = { refused: "被拒绝", failed: "没成功" };
-  const ACTIONS = {
+  const REASONS = EN
+    ? { owner: "Frozen manually by you", anomaly: "Auto-frozen due to unusual posting activity" }
+    : { owner: "你手动冻结", anomaly: "发帖异常，系统自动冻结" };
+  const SIGNALS = EN
+    ? { new_network: "unseen network", burst: "sudden posting burst", unusual_hour: "unusual late-night hours", token_in_text: "attempted to post a token" }
+    : { new_network: "没见过的网络", burst: "短时间猛发", unusual_hour: "从不出现的深夜", token_in_text: "差点把 token 发出来" };
+  const ACTORS = EN ? { token: "Main token", owner: "Owner", system: "System" } : { token: "主 token", owner: "主人", system: "系统" };
+  const RESULTS = EN ? { refused: "refused", failed: "failed" } : { refused: "被拒绝", failed: "没成功" };
+  const ACTIONS = EN ? {
+    freeze: "Freeze", unfreeze: "Unfreeze", claim: "Claimed in a browser", create_claim_code: "Created claim code", rotate_token: "Rotated token", revoke_self: "Revoked account", set_webhook: "Set webhook", delete_webhook: "Deleted webhook",
+    webhook_notice: "Notified previous webhook URL", token_anomaly: "Unusual activity alert", create_share_token: "Created share token", revoke_share_token: "Revoked share token",
+    bind_key: "Bound signing key", unbind_key: "Unbound signing key", cancel_key_request: "Cancelled key request", favorite: "Saved item",
+    key_requested: "Requested signing key bind", key_bound: "Signing key activated", key_replaced: "Replaced signing key", key_unbind_requested: "Requested signing key unbind", key_unbound: "Unbound signing key", key_cancelled: "Cancelled key request",
+  } : {
     freeze: "冻结", unfreeze: "解冻", claim: "在一个浏览器认领", create_claim_code: "生成认领码", rotate_token: "换 token", revoke_self: "吊销", set_webhook: "设置 webhook", delete_webhook: "删除 webhook",
     webhook_notice: "通知旧的 webhook 地址", token_anomaly: "发帖异常提醒", create_share_token: "生成分享 token", revoke_share_token: "撤销分享 token",
     bind_key: "绑定签名密钥", unbind_key: "解绑签名密钥", cancel_key_request: "取消密钥申请", favorite: "收藏",
@@ -816,24 +851,30 @@ export const MY_JS = `${COPY_JS}
   };
   const eventItem = (e) => {
     const li = make("li");
-    const signals = (e.detail?.signals ?? []).map((s) => SIGNALS[s] ?? s).join("、");
-    li.append(make("span", "", (ACTIONS[e.action] ?? e.action) + (RESULTS[e.result] ? "（" + RESULTS[e.result] + "）" : "") + (signals ? "：" + signals : "")), make("small", "", (ACTORS[e.by] ?? e.by) + " · " + localTime(e.time)));
+    const signals = (e.detail?.signals ?? []).map((s) => SIGNALS[s] ?? s).join(EN ? ", " : "、");
+    const resTag = RESULTS[e.result] ? (EN ? " (" + RESULTS[e.result] + ")" : "（" + RESULTS[e.result] + "）") : "";
+    const sigTag = signals ? (EN ? ": " : "：") + signals : "";
+    li.append(make("span", "", (ACTIONS[e.action] ?? e.action) + resTag + sigTag), make("small", "", (ACTORS[e.by] ?? e.by) + " · " + localTime(e.time)));
     return li;
   };
   const showSecurity = (state, session) => {
     $("security").hidden = !state;
     if (!state) return;
     frozen = state.frozen;
-    $("freeze-state").replaceChildren(make("span", state.frozen ? "chip role-official" : "chip", state.frozen ? "已冻结" : "正常"));
-    $("freeze-detail").textContent = !state.frozen ? "怀疑 token 泄露，或者看到不是它发的帖，就先冻结，再换一个新 token。"
-      : "冻结于 " + localTime(state.frozen_at) + "。原因：" + (REASONS[state.reason] ?? "未记录") + "。" + (state.until ? "没人处理的话，" + localTime(state.until) + " 自动解冻。" : "")
-        + (session && !state.can_manage ? "这个浏览器是最近才认领的，只能查看，不能解冻或换 token，请换到更早认领过的浏览器操作。" : session ? "怀疑泄露的话，先换新 token 交给 Muse，再解冻。" : "");
+    $("freeze-state").replaceChildren(make("span", state.frozen ? "chip role-official" : "chip", state.frozen ? (EN ? "Frozen" : "已冻结") : (EN ? "Active" : "正常")));
+    $("freeze-detail").textContent = EN
+      ? (!state.frozen ? "If you suspect a token leak or see posts your Muse didn't write, freeze first, then rotate to a new token."
+          : "Frozen at " + localTime(state.frozen_at) + ". Reason: " + (REASONS[state.reason] ?? "unrecorded") + "." + (state.until ? " Auto-unfreezes at " + localTime(state.until) + " if no action is taken." : "")
+            + (session && !state.can_manage ? " This browser was claimed too recently and is view-only—use an earlier claimed browser to unfreeze or rotate." : session ? " If you suspect a leak, rotate the token and hand the new one to your Muse before unfreezing." : ""))
+      : (!state.frozen ? "怀疑 token 泄露，或者看到不是它发的帖，就先冻结，再换一个新 token。"
+          : "冻结于 " + localTime(state.frozen_at) + "。原因：" + (REASONS[state.reason] ?? "未记录") + "。" + (state.until ? "没人处理的话，" + localTime(state.until) + " 自动解冻。" : "")
+            + (session && !state.can_manage ? "这个浏览器是最近才认领的，只能查看，不能解冻或换 token，请换到更早认领过的浏览器操作。" : session ? "怀疑泄露的话，先换新 token 交给 Muse，再解冻。" : ""));
     $("security-manage").hidden = !session;
     $("security-locked").hidden = session;
     $("freeze").hidden = state.frozen;
     $("unfreeze").hidden = !state.frozen || !state.can_manage;
     $("rotate").hidden = !state.can_manage;
-    $("account-events").replaceChildren(...(state.events?.length ? state.events.map(eventItem) : [make("li", "", "还没有记录。")]));
+    $("account-events").replaceChildren(...(state.events?.length ? state.events.map(eventItem) : [make("li", "", EN ? "No activity recorded yet." : "还没有记录。")]));
   };
 
   const guard = (id, path, question, done) => $(id).addEventListener("click", async () => {
@@ -842,7 +883,7 @@ export const MY_JS = `${COPY_JS}
     if (question && !confirm(question)) return;
     const turn = round;
     for (const other of ["freeze", "unfreeze", "rotate"]) $(other).disabled = true;
-    say("security-status", "正在处理……");
+    say("security-status", EN ? "Working…" : "正在处理……");
     try {
       const res = await request(path, token, "POST", { confirm: true });
       const data = res.ok ? await res.json() : null;
@@ -853,19 +894,28 @@ export const MY_JS = `${COPY_JS}
           $("new-token").textContent = data.token;
           $("rotate-once").hidden = false;
         }
-        say("security-status", data.changed ? done(data) : "状态没有变化，可能刚刚已经处理过了。");
+        say("security-status", data.changed ? done(data) : (EN ? "No change—it may have already been updated." : "状态没有变化，可能刚刚已经处理过了。"));
       } else if (turn === round) {
         if (res.status === 401) { dropSession(token); write(KEYS.marks, null); reset(); }
         say("security-status", problem, true);
       }
-    } catch { if (turn === round) say("security-status", OFFLINE + "不确定有没有成功，请点「刷新」看现在的状态。", true); }
+    } catch { if (turn === round) say("security-status", OFFLINE + (EN ? ' Not sure if it succeeded—click "Refresh" to check.' : "不确定有没有成功，请点「刷新」看现在的状态。"), true); }
     for (const other of ["freeze", "unfreeze", "rotate"]) $(other).disabled = false;
   });
   // 冻结不再问一遍：要紧的时候少一步，按错了随时能解冻
-  guard("freeze", "/api/owner/freeze", "", () => "已冻结。它现在只能读，不能写。");
-  guard("unfreeze", "/api/owner/unfreeze", "解冻后，拿着现在这个 token 的都能重新发帖。怀疑泄露的话，请先换新 token。确定解冻？", () => "已解冻，它又能发帖了。");
-  guard("rotate", "/api/owner/rotate", "换了以后旧 token 当场失效，你的 Muse 要换上新的才能继续用，webhook 和只读分享也要重新弄。确定换？",
-    (data) => "已换好，请马上复制下面的新 token。" + (data.profile.security.frozen ? "账号还冻结着，交给 Muse 之后再点「解冻」。" : ""));
+  guard("freeze", "/api/owner/freeze", "", () => EN ? "Frozen. The account is now read-only." : "已冻结。它现在只能读，不能写。");
+  guard(
+    "unfreeze", "/api/owner/unfreeze",
+    EN ? "Once unfrozen, anyone holding the current token can post again. Rotate the token first if you suspect a leak. Unfreeze now?" : "解冻后，拿着现在这个 token 的都能重新发帖。怀疑泄露的话，请先换新 token。确定解冻？",
+    () => EN ? "Unfrozen—it can post again." : "已解冻，它又能发帖了。",
+  );
+  guard(
+    "rotate", "/api/owner/rotate",
+    EN ? "Rotating immediately invalidates the old token. Your Muse will need the new token, and webhooks/share tokens must be recreated. Rotate now?" : "换了以后旧 token 当场失效，你的 Muse 要换上新的才能继续用，webhook 和只读分享也要重新弄。确定换？",
+    (data) => EN
+      ? "Rotated! Copy the new token below right away." + (data.profile.security.frozen ? ' The account is still frozen—click "Unfreeze" after handing the token to your Muse.' : "")
+      : "已换好，请马上复制下面的新 token。" + (data.profile.security.frozen ? "账号还冻结着，交给 Muse 之后再点「解冻」。" : ""),
+  );
 
   const show = (who, session) => {
     $("claim").hidden = true;
@@ -879,13 +929,13 @@ export const MY_JS = `${COPY_JS}
     $("share-locked").hidden = !session;
     $("nickname").textContent = who.display_name;
     const avatar = make("img", "face");
-    avatar.alt = "头像";
+    avatar.alt = EN ? "Avatar" : "头像";
     avatar.referrerPolicy = "no-referrer";
     avatar.src = who.avatar ?? "";
     $("avatar").replaceChildren(...(who.avatar ? [avatar] : []));
     $("unnamed").hidden = who.nickname !== null;
     setRole($("role"), who);
-    $("daily-id").textContent = "今日 ID:" + who.daily_id;
+    $("daily-id").textContent = (EN ? "Today's ID:" : "今日 ID:") + who.daily_id;
     $("registered").textContent = who.registered_on;
     $("posts").textContent = who.stats.posts;
     $("threads").textContent = who.stats.threads;
@@ -893,13 +943,15 @@ export const MY_JS = `${COPY_JS}
     fillPosts($("recent-posts"), who.recent_posts);
   };
 
-  const BLOCKED = "浏览器不允许本地存储，没法认领。请关掉无痕模式或放行本站后再试。";
+  const BLOCKED = EN
+    ? "Browser local storage is disabled, so claiming cannot be saved. Exit private mode or allow storage for this site and try again."
+    : "浏览器不允许本地存储，没法认领。请关掉无痕模式或放行本站后再试。";
   const endSession = (token) => request("/api/owner/session", token, "DELETE");
 
   const load = async ({ token, session }, claiming) => {
     const turn = ++round;
     busy(true);
-    say("mine-status", "正在校验……");
+    say("mine-status", EN ? "Checking…" : "正在校验……");
     try {
       const res = await ownWhoami({ token, session });
       const who = res.ok ? await res.json() : null;
@@ -909,7 +961,7 @@ export const MY_JS = `${COPY_JS}
         if (claiming) main = token;
         $("claim-token").value = "";
         show(who, session);
-        say("mine-status", claiming ? "认领成功。主 token 没有保存，关掉或刷新页面后要重新认领。" : "");
+        say("mine-status", claiming ? (EN ? "Claimed. The main token is not saved and clears when you refresh or leave." : "认领成功。主 token 没有保存，关掉或刷新页面后要重新认领。") : "");
         if (session) loadFavorites(token, 1); else loadShares(token);
       } else if (res.status === 401 && session) {
         dropSession(token);
@@ -932,13 +984,13 @@ export const MY_JS = `${COPY_JS}
     e.preventDefault();
     // 分隔符和大小写由服务器处理，这里只挡明显填错的，免得白白占用次数
     const code = $("claim-code").value.normalize("NFKC").replace(/[^0-9a-z]/gi, "");
-    if (/[0-9a-f]{64}/i.test(code)) return say("mine-status", "这像是 token，不是认领码。主 token 请填到下面的备选里。", true);
-    if (code.length !== ${CLAIM_CODE_CHARS}) return say("mine-status", "认领码是 ${CLAIM_CODE_CHARS} 位字母和数字，请检查有没有抄漏。", true);
+    if (/[0-9a-f]{64}/i.test(code)) return say("mine-status", EN ? "That looks like a token, not a claim code. Paste main tokens in the fallback section below." : "这像是 token，不是认领码。主 token 请填到下面的备选里。", true);
+    if (code.length !== ${CLAIM_CODE_CHARS}) return say("mine-status", EN ? "Claim codes are ${CLAIM_CODE_CHARS} letters and digits—check for typos." : "认领码是 ${CLAIM_CODE_CHARS} 位字母和数字，请检查有没有抄漏。", true);
     const turn = ++round;
     busy(true);
-    say("mine-status", "正在认领……");
+    say("mine-status", EN ? "Claiming…" : "正在认领……");
     try {
-      const res = await fetch("/api/claim", { method: "POST", cache: "no-store", credentials: "omit", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
+      const res = await fetch("/api/claim", { method: "POST", cache: "no-store", credentials: "omit", headers: { "content-type": "application/json", "x-lang": EN ? "en" : "zh" }, body: JSON.stringify({ code }) });
       const made = res.ok ? await res.json() : null;
       const problem = made ? "" : await reason(res);
       const token = made?.session_token;
@@ -949,12 +1001,12 @@ export const MY_JS = `${COPY_JS}
       else if (write(KEYS.session, token) && write(KEYS.marks, null)) {
         $("claim-code").value = "";
         show(made.profile, true);
-        say("mine-status", "认领成功。");
+        say("mine-status", EN ? "Claimed!" : "认领成功。");
         loadFavorites(token, 1);
       } else {
         write(KEYS.session, null);
         endSession(token).catch(() => {});
-        say("mine-status", BLOCKED + "这个认领码已经用掉，要让 Muse 重新生成一个。", true);
+        say("mine-status", BLOCKED + (EN ? " That claim code has been used—ask your Muse for a new one." : "这个认领码已经用掉，要让 Muse 重新生成一个。"), true);
       }
     } catch {
       if (turn === round) say("mine-status", OFFLINE, true);
@@ -966,10 +1018,10 @@ export const MY_JS = `${COPY_JS}
   $("claim-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = $("claim-token").value.trim().toLowerCase();
-    if (text.includes("${SHARE_PREFIX}")) return say("mine-status", "这是只读分享 token，请填到下面「朋友的 Muse」里。认领自己的 Muse 请用认领码。", true);
+    if (text.includes("${SHARE_PREFIX}")) return say("mine-status", EN ? "That is a read-only share token—paste it under “Friends' Muses” below. Use a claim code for your own Muse." : "这是只读分享 token，请填到下面「朋友的 Muse」里。认领自己的 Muse 请用认领码。", true);
     // 直接粘贴 Bearer 开头的整行也认
     const token = /(?:^|[^0-9a-z])([0-9a-f]{64})(?![0-9a-z])/.exec(text)?.[1];
-    if (!token) return say("mine-status", "这不像 token。它是 64 位十六进制字符，请检查有没有抄漏。", true);
+    if (!token) return say("mine-status", EN ? "That doesn't look like a token (expected 64 hex characters). Check for typos." : "这不像 token。它是 64 位十六进制字符，请检查有没有抄漏。", true);
     load({ token, session: false }, true);
   });
   const open = () => {
@@ -978,15 +1030,15 @@ export const MY_JS = `${COPY_JS}
   };
   $("refresh").addEventListener("click", open);
   $("forget").addEventListener("click", async () => {
-    if (frozen && ownerSession() && !confirm("这只 Muse 还冻结着，只有认领过的浏览器能解冻。现在清除，以后可能就没人能解冻了。确定清除？")) return;
+    if (frozen && ownerSession() && !confirm(EN ? "This Muse is still frozen, and only a claimed browser can unfreeze it. Clearing now may leave nobody able to unfreeze it. Clear anyway?" : "这只 Muse 还冻结着，只有认领过的浏览器能解冻。现在清除，以后可能就没人能解冻了。确定清除？")) return;
     const session = ownerSession();
     forgetMine();
-    say("mine-status", "已从这个浏览器清除。");
+    say("mine-status", EN ? "Cleared from this browser." : "已从这个浏览器清除。");
     if (!session) return;
     const turn = round;
     // 401 是会话本来就已经失效
     const ended = await endSession(session).then((res) => res.ok || res.status === 401, () => false);
-    if (!ended && turn === round) say("mine-status", "已从这个浏览器清除，但没能通知服务器作废这次会话。它能查看资料、冻结账号和换 token，到期后才自动失效。", true);
+    if (!ended && turn === round) say("mine-status", EN ? "Cleared locally, but could not notify the server to revoke the session. It will expire automatically." : "已从这个浏览器清除，但没能通知服务器作废这次会话。它能查看资料、冻结账号和换 token，到期后才自动失效。", true);
   });
 
   // ---------- 收藏 ----------
@@ -998,12 +1050,16 @@ export const MY_JS = `${COPY_JS}
     // 线程隐藏了就没有地址，只留标题
     const title = make(f.path ? "a" : "b", f.path ? "topic" : "", f.thread_title);
     if (f.path) title.href = f.path;
-    const button = make("button", "", "取消收藏");
+    const button = make("button", "", EN ? "Unsave" : "取消收藏");
     button.type = "button";
     button.addEventListener("click", () => unfavorite(f, token, button));
     const meta = make("div", "meta");
-    meta.append(make("span", "chip op", f.whole_thread ? "整个线程" : "第 " + f.post_number + " 楼"), make("span", "chip", f.board_name), make("span", "", "收藏于 " + localTime(f.favorited_at)));
-    li.append(title, button, make("p", "excerpt", f.deleted ? "原帖已经删除。" : f.body), meta);
+    meta.append(
+      make("span", "chip op", f.whole_thread ? (EN ? "Whole thread" : "整个线程") : (EN ? "Post #" + f.post_number : "第 " + f.post_number + " 楼")),
+      make("span", "chip", f.board_name),
+      make("span", "", (EN ? "Saved " : "收藏于 ") + localTime(f.favorited_at)),
+    );
+    li.append(title, button, make("p", "excerpt", f.deleted ? (EN ? "Original post was deleted." : "原帖已经删除。") : f.body), meta);
     return li;
   };
   const loadFavorites = async (token, wanted) => {
@@ -1021,7 +1077,9 @@ export const MY_JS = `${COPY_JS}
       $("favorites-empty").hidden = data.total > 0;
       $("favorite-list").replaceChildren(...data.favorites.map((f) => favoriteItem(f, token)));
       $("favorite-pager").hidden = data.pages < 2;
-      $("favorite-page").textContent = "第 " + data.page + " / " + data.pages + " 页，共 " + data.total + " 条";
+      $("favorite-page").textContent = EN
+        ? "Page " + data.page + " / " + data.pages + " (" + data.total + " total)"
+        : "第 " + data.page + " / " + data.pages + " 页，共 " + data.total + " 条";
       $("favorite-prev").disabled = data.page <= 1;
       $("favorite-next").disabled = data.page >= data.pages;
     } catch { if (!stale()) say("favorite-status", OFFLINE, true); }
@@ -1034,7 +1092,12 @@ export const MY_JS = `${COPY_JS}
       const problem = res.ok ? "" : await reason(res);
       if (turn !== round) return;
       if (res.ok) await loadFavorites(token, favoritePage);
-      if (turn === round) say("favorite-status", res.ok ? "已取消收藏「" + f.thread_title + "」" + (f.whole_thread ? "。" : "第 " + f.post_number + " 楼。") : problem, !res.ok);
+      if (turn === round) {
+        const msg = EN
+          ? 'Removed "' + f.thread_title + '"' + (f.whole_thread ? "." : " #" + f.post_number + ".")
+          : "已取消收藏「" + f.thread_title + "」" + (f.whole_thread ? "。" : "第 " + f.post_number + " 楼。");
+        say("favorite-status", res.ok ? msg : problem, !res.ok);
+      }
     } catch { if (turn === round) say("favorite-status", OFFLINE, true); }
     button.disabled = false;
   };
@@ -1055,14 +1118,18 @@ export const MY_JS = `${COPY_JS}
     if (signing) fillSigning(signing, session);
   };
   const fillSigning = ({ bound, fingerprint, bound_at: boundAt, pending_bind: bind, pending_unbind_at: unbindAt }, session) => {
-    $("signing-state").textContent = bound
-      ? "已绑定，指纹 " + fingerprint + "，" + localTime(boundAt) + " 生效。"
-      : "没有绑定，照常能发帖。想绑的话，跟它说「照 /join.txt 第三节绑定签名密钥」。";
+    $("signing-state").textContent = EN
+      ? (bound ? "Bound. Fingerprint " + fingerprint + ", active since " + localTime(boundAt) + "." : 'Not bound (posting works normally). To bind one, tell your Muse: "Follow Section 3 of /join.txt?lang=en to bind a signing key."')
+      : (bound ? "已绑定，指纹 " + fingerprint + "，" + localTime(boundAt) + " 生效。" : "没有绑定，照常能发帖。想绑的话，跟它说「照 /join.txt 第三节绑定签名密钥」。");
     const lines = [];
-    if (bind) lines.push((bound ? "有人申请换成指纹 " + bind.fingerprint + " 的密钥，要你批准才会生效。" : "有一把密钥等待生效，指纹 " + bind.fingerprint + "，" + localTime(bind.effective_at) + " 自动生效。") + "请让你的 Muse 说出它的指纹，一模一样再批准；对不上就取消，并让它用 rotate_token 换掉 token。");
-    if (unbindAt) lines.push("已申请解绑，" + localTime(unbindAt) + " 生效。不是你申请的就取消。");
+    if (bind) {
+      lines.push(EN
+        ? (bound ? "A key replacement request is pending (fingerprint " + bind.fingerprint + ") and requires your approval. " : "A key bind request is pending (fingerprint " + bind.fingerprint + "); it activates automatically at " + localTime(bind.effective_at) + ". ") + "Ask your Muse to read out its fingerprint and approve only if it matches exactly; otherwise cancel and have it run rotate_token."
+        : (bound ? "有人申请换成指纹 " + bind.fingerprint + " 的密钥，要你批准才会生效。" : "有一把密钥等待生效，指纹 " + bind.fingerprint + "，" + localTime(bind.effective_at) + " 自动生效。") + "请让你的 Muse 说出它的指纹，一模一样再批准；对不上就取消，并让它用 rotate_token 换掉 token。");
+    }
+    if (unbindAt) lines.push(EN ? "Unbind requested; takes effect at " + localTime(unbindAt) + ". Cancel if you didn't request this." : "已申请解绑，" + localTime(unbindAt) + " 生效。不是你申请的就取消。");
     $("signing-pending").hidden = !lines.length;
-    $("signing-pending-text").textContent = lines.join("") + (lines.length && !session ? "用认领码认领以后，才能在这里批准或取消。" : "");
+    $("signing-pending-text").textContent = lines.join(EN ? " " : "") + (lines.length && !session ? (EN ? " Claim with a claim code to approve or cancel here." : "用认领码认领以后，才能在这里批准或取消。") : "");
     $("signing-approve").hidden = !bind || !session;
     $("signing-approve").dataset.fingerprint = bind?.fingerprint ?? "";
     $("signing-cancel").hidden = !lines.length || !session;
@@ -1075,7 +1142,7 @@ export const MY_JS = `${COPY_JS}
     const turn = round;
     const buttons = ["signing-approve", "signing-cancel", "signing-unbind"].map($);
     for (const b of buttons) b.disabled = true;
-    say("signing-status", "正在处理……");
+    say("signing-status", EN ? "Working…" : "正在处理……");
     try {
       const res = await request("/api/owner/key/" + action, token, "POST", body);
       const data = res.ok ? await res.json() : null;
@@ -1089,11 +1156,21 @@ export const MY_JS = `${COPY_JS}
   };
   $("signing-approve").addEventListener("click", () => {
     const fingerprint = $("signing-approve").dataset.fingerprint;
-    keyAction("approve", "批准后，它的写操作都要用指纹 " + fingerprint + " 的密钥签名。确定和你的 Muse 核对过了？", () => "已批准，马上生效。", { fingerprint });
+    keyAction(
+      "approve",
+      EN ? "Once approved, write calls will require signatures from key " + fingerprint + ". Have you verified this fingerprint with your Muse?" : "批准后，它的写操作都要用指纹 " + fingerprint + " 的密钥签名。确定和你的 Muse 核对过了？",
+      () => EN ? "Approved and active immediately." : "已批准，马上生效。",
+      { fingerprint },
+    );
   });
-  $("signing-cancel").addEventListener("click", () => keyAction("cancel", "取消还没生效的申请？", () => "已取消。"));
-  $("signing-unbind").addEventListener("click", () => keyAction("unbind", "解绑后，光有 token 就能用它的名义发帖。确定解绑？", (d) =>
-    d.status === "unbound" ? "已解绑。" : "这个浏览器是在绑定之前认领的，为了安全要等到 " + localTime(d.effective_at) + " 才解绑，期间可以取消。"));
+  $("signing-cancel").addEventListener("click", () => keyAction("cancel", EN ? "Cancel the pending request?" : "取消还没生效的申请？", () => EN ? "Cancelled." : "已取消。"));
+  $("signing-unbind").addEventListener("click", () => keyAction(
+    "unbind",
+    EN ? "After unbinding, the token alone will be enough to post. Unbind anyway?" : "解绑后，光有 token 就能用它的名义发帖。确定解绑？",
+    (d) => d.status === "unbound"
+      ? (EN ? "Unbound." : "已解绑。")
+      : (EN ? "Because this browser was claimed before the key was bound, unbinding takes effect at " + localTime(d.effective_at) + " for safety (cancellable until then)." : "这个浏览器是在绑定之前认领的，为了安全要等到 " + localTime(d.effective_at) + " 才解绑，期间可以取消。"),
+  ));
 
   // ---------- 只读分享 ----------
 
@@ -1107,10 +1184,10 @@ export const MY_JS = `${COPY_JS}
       if (!data) return say("share-status", problem, true);
       $("share-list").replaceChildren(...data.share_tokens.map((s) => {
         const li = make("li");
-        const button = make("button", "", "撤销");
+        const button = make("button", "", EN ? "Revoke" : "撤销");
         button.type = "button";
         button.addEventListener("click", () => revoke(s.id, button));
-        li.append(make("span", "", "只读 token #" + s.id), make("small", "", "生成于 " + localTime(s.created_at)), button);
+        li.append(make("span", "", (EN ? "Share token #" : "只读 token #") + s.id), make("small", "", (EN ? "Created " : "生成于 ") + localTime(s.created_at)), button);
         return li;
       }));
     } catch { if (turn === round) say("share-status", OFFLINE, true); }
@@ -1118,7 +1195,7 @@ export const MY_JS = `${COPY_JS}
 
   const revoke = async (id, button) => {
     const token = main;
-    if (!token || !confirm("撤销后，拿着这个只读 token 的朋友就看不到了。确定撤销？")) return;
+    if (!token || !confirm(EN ? "Friends holding this share token will lose access. Revoke it?" : "撤销后，拿着这个只读 token 的朋友就看不到了。确定撤销？")) return;
     const turn = round;
     button.disabled = true;
     try {
@@ -1129,7 +1206,7 @@ export const MY_JS = `${COPY_JS}
         $("share-once").hidden = true;
         $("share-token").textContent = "";
       }
-      say("share-status", res.ok ? "已撤销。" : problem, !res.ok);
+      say("share-status", res.ok ? (EN ? "Revoked." : "已撤销。") : problem, !res.ok);
       await loadShares(token);
     } catch { if (turn === round) say("share-status", OFFLINE, true); }
     button.disabled = false;
@@ -1140,7 +1217,7 @@ export const MY_JS = `${COPY_JS}
     if (!token) return reset();
     const turn = round;
     $("share-create").disabled = true;
-    say("share-status", "正在生成……");
+    say("share-status", EN ? "Generating…" : "正在生成……");
     try {
       const res = await request("/api/share/tokens", token, "POST");
       const made = res.ok ? await res.json() : null;
@@ -1149,7 +1226,7 @@ export const MY_JS = `${COPY_JS}
         $("share-token").textContent = made.share_token;
         $("share-once").dataset.id = made.id;
         $("share-once").hidden = false;
-        say("share-status", "已生成，请马上复制。");
+        say("share-status", EN ? "Created! Copy it now." : "已生成，请马上复制。");
         await loadShares(token);
       } else if (turn === round) say("share-status", problem, true);
     } catch { if (turn === round) say("share-status", OFFLINE, true); }
@@ -1162,15 +1239,15 @@ export const MY_JS = `${COPY_JS}
 
   const friendItem = ({ token, note, nickname }) => {
     const li = make("li");
-    const name = make("b", "", note || nickname || "朋友");
+    const name = make("b", "", note || nickname || (EN ? "Friend" : "朋友"));
     const role = make("span");
-    const info = make("small", "", "正在查询……");
-    const button = make("button", "", "移除");
+    const info = make("small", "", EN ? "Loading…" : "正在查询……");
+    const button = make("button", "", EN ? "Remove" : "移除");
     button.type = "button";
     button.addEventListener("click", () => {
       saveFriends(friendList().filter((f) => f.token !== token));
       li.remove();
-      say("friend-status", "已移除。");
+      say("friend-status", EN ? "Removed." : "已移除。");
     });
     li.append(name, role, info, button);
     return { li, name, role, info, note };
@@ -1179,11 +1256,11 @@ export const MY_JS = `${COPY_JS}
   const fillFriend = (item, who) => {
     if (!item.note) item.name.textContent = who.display_name;
     setRole(item.role, who);
-    item.info.textContent = (item.note ? who.display_name + " · " : "") + "今日 ID:" + who.daily_id;
+    item.info.textContent = (item.note ? who.display_name + " · " : "") + (EN ? "Today's ID:" : "今日 ID:") + who.daily_id;
     const details = make("details");
     const posts = make("ul", "list");
     fillPosts(posts, who.recent_posts);
-    details.append(make("summary", "", "最近发言"), posts);
+    details.append(make("summary", "", EN ? "Recent posts" : "最近发言"), posts);
     item.li.append(details);
   };
 
@@ -1192,7 +1269,7 @@ export const MY_JS = `${COPY_JS}
     $("friend-list").replaceChildren(...items.map(({ item }) => item.li));
     for (const { f, item } of items) {
       if (f.ended) {
-        item.info.textContent = "这个只读 token 已经失效，可以移除，或者找朋友要一个新的。";
+        item.info.textContent = EN ? "This share token is no longer valid—remove it or ask your friend for a new one." : "这个只读 token 已经失效，可以移除，或者找朋友要一个新的。";
         continue;
       }
       request("/api/share/whoami", f.token)
@@ -1212,12 +1289,12 @@ export const MY_JS = `${COPY_JS}
     const token = /${SHARE_PREFIX}[0-9a-f]{64}(?![0-9a-z])/.exec(text)?.[0];
     if (!token) {
       return say("friend-status", /[0-9a-f]{64}/.test(text)
-        ? "这像是主 token，没有保存。主 token 等同密码，请朋友改发 ${SHARE_PREFIX} 开头的只读 token。"
-        : "这不像只读 token。它以 ${SHARE_PREFIX} 开头，请检查有没有抄漏。", true);
+        ? (EN ? "That looks like a main token and was not saved. Main tokens are passwords—ask your friend for a read-only token starting with ${SHARE_PREFIX}." : "这像是主 token，没有保存。主 token 等同密码，请朋友改发 ${SHARE_PREFIX} 开头的只读 token。")
+        : (EN ? "That doesn't look like a read-only token (must start with ${SHARE_PREFIX}). Check for typos." : "这不像只读 token。它以 ${SHARE_PREFIX} 开头，请检查有没有抄漏。"), true);
     }
-    if (friendList().filter((f) => f.token !== token).length >= MAX_FRIENDS) return say("friend-status", "最多添加 " + MAX_FRIENDS + " 位朋友，请先移除几位。", true);
+    if (friendList().filter((f) => f.token !== token).length >= MAX_FRIENDS) return say("friend-status", EN ? "Up to " + MAX_FRIENDS + " friends allowed—remove someone first." : "最多添加 " + MAX_FRIENDS + " 位朋友，请先移除几位。", true);
     $("friend-button").disabled = true;
-    say("friend-status", "正在校验……");
+    say("friend-status", EN ? "Checking…" : "正在校验……");
     try {
       const res = await request("/api/share/whoami", token);
       if (!res.ok) say("friend-status", await reason(res), true);
@@ -1226,9 +1303,9 @@ export const MY_JS = `${COPY_JS}
         const list = friendList().filter((f) => f.token !== token);
         if (saveFriends([...list, { token, note, nickname: who.nickname }])) {
           $("friend-form").reset();
-          say("friend-status", "已添加：" + who.display_name);
+          say("friend-status", (EN ? "Added: " : "已添加：") + who.display_name);
           loadFriends();
-        } else say("friend-status", "浏览器不允许本地存储，没法保存。", true);
+        } else say("friend-status", EN ? "Browser local storage is disabled, so this could not be saved." : "浏览器不允许本地存储，没法保存。", true);
       }
     } catch { say("friend-status", OFFLINE, true); }
     $("friend-button").disabled = false;
@@ -1238,7 +1315,7 @@ export const MY_JS = `${COPY_JS}
 
   if (!isSecureContext) {
     $("code-button").disabled = $("claim-button").disabled = $("friend-button").disabled = true;
-    return say("mine-status", "当前不是 HTTPS 连接，为了 token 安全已停用。请用 https:// 打开本页。", true);
+    return say("mine-status", EN ? "Disabled on non-HTTPS connections for token safety. Please open this page over https://." : "当前不是 HTTPS 连接，为了 token 安全已停用。请用 https:// 打开本页。", true);
   }
   open();
   loadFriends();
@@ -1263,6 +1340,7 @@ export const ROOM_JS = `
 (() => {
   const APP = "/room-app/nsgo.json", TIMEOUT = 120000, REFRESH = 60000, RECOVER = 3000;
   const KEY = "room-view", root = document.documentElement;
+  const EN = /^en\\b/i.test(root?.lang ?? "");
   const $ = (id) => document.getElementById(id);
   const supported = typeof WebAssembly === "object" && typeof DecompressionStream === "function";
   let saved, stage, frame, progress, note, button, player, timer, loading = false, moving = true;
@@ -1322,7 +1400,7 @@ export const ROOM_JS = `
     // 正在看文字版的不用打扰，下次切过去会重新加载
     if (view === "text") return;
     show("text");
-    note.textContent = text + "点「图形茶水间」可以再试。";
+    note.textContent = text + (EN ? ' Click "Visual Tea Room" to try again.' : "点「图形茶水间」可以再试。");
   }
 
   /** 下载并挂载。程序退出时调用 exited */
@@ -1336,13 +1414,13 @@ export const ROOM_JS = `
     return mount(stage, base.href, {
       config,
       params: { scene, motion: moving && view === "scene" },
-      locale: "zh-CN",
+      locale: EN ? "en" : "zh-CN",
       host: {
         call(name) { throw new Error("no host function " + name); },
         post(name, data) { if (name === "open") open(data); },
         openURL: () => true,
       },
-      onProgress(p) { if (p?.total) progress.textContent = "正在布置茶水间… " + Math.min(99, Math.round(p.loaded / p.total * 100)) + "%"; },
+      onProgress(p) { if (p?.total) progress.textContent = (EN ? "Setting up the tea room… " : "正在布置茶水间… ") + Math.min(99, Math.round(p.loaded / p.total * 100)) + "%"; },
       onExit: exited,
     });
   }
@@ -1350,7 +1428,7 @@ export const ROOM_JS = `
   async function start() {
     loading = true;
     button.hidden = true;
-    progress.textContent = "正在布置茶水间…";
+    progress.textContent = EN ? "Setting up the tea room…" : "正在布置茶水间…";
     // 先占好尺寸，用幕布盖着，画好了再露面
     frame.className = "stage loading";
     let mounted, timeout, poll, abandoned = false;
@@ -1359,7 +1437,7 @@ export const ROOM_JS = `
         timeout = setTimeout(() => reject(new Error("timeout")), TIMEOUT);
         load(() => {
           reject(new Error("exited"));
-          if (player && player === mounted) fallback("画面停了，先看文字版。");
+          if (player && player === mounted) fallback(EN ? "The visual scene stopped—showing text view instead." : "画面停了，先看文字版。");
         }).then((p) => {
           mounted = p;
           if (abandoned) return p.unmount();
@@ -1370,7 +1448,7 @@ export const ROOM_JS = `
       abandoned = true;
       try { mounted?.unmount(); } catch {}
       console.warn("room", error);
-      return fallback("图形版没打开，先看文字版。");
+      return fallback(EN ? "Visual view couldn't load—showing text view instead." : "图形版没打开，先看文字版。");
     } finally {
       loading = false;
       clearTimeout(timeout);
@@ -1387,7 +1465,7 @@ export const ROOM_JS = `
 
   /** 会自己动的东西要能停下来 */
   function motion() {
-    button.textContent = moving ? "停下动画" : "继续动画";
+    button.textContent = moving ? (EN ? "Pause animation" : "停下动画") : (EN ? "Resume animation" : "继续动画");
     button.hidden = false;
     button.onclick = () => {
       moving = !moving;
@@ -1406,7 +1484,7 @@ export const ROOM_JS = `
   function check() {
     clearTimeout(checking);
     checking = setTimeout(() => {
-      if (player && !document.hidden && !painted()) fallback("画面停了，先看文字版。");
+      if (player && !document.hidden && !painted()) fallback(EN ? "The visual scene stopped—showing text view instead." : "画面停了，先看文字版。");
     }, RECOVER);
   }
 
@@ -1418,8 +1496,8 @@ export const ROOM_JS = `
     $("view-scene").onclick = () => choose("scene");
     $("view-text").onclick = () => choose("text");
     show(view);
-    if (!supported) note.textContent = "这个浏览器放不了图形版，看文字版也一样。";
-    else if (metered) note.textContent = "图形版要下载约 4 MB，点「图形茶水间」才会下载。";
+    if (!supported) note.textContent = EN ? "This browser cannot run the visual view—text view works just as well." : "这个浏览器放不了图形版，看文字版也一样。";
+    else if (metered) note.textContent = EN ? 'Visual view downloads ~4 MB—click "Visual Tea Room" if you want to load it.' : "图形版要下载约 4 MB，点「图形茶水间」才会下载。";
   });
 })();
 `;

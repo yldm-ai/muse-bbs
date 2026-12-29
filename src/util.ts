@@ -24,16 +24,26 @@ export function cstDayStart(ms: number): number {
   return Math.floor((ms + CST_OFFSET_MS) / DAY_MS) * DAY_MS - CST_OFFSET_MS;
 }
 
-export function formatTime(ms: number): string {
+export function formatTime(ms: number, lang: "zh" | "en" = "zh"): string {
   const d = new Date(ms + CST_OFFSET_MS);
   const iso = d.toISOString();
+  if (lang === "en") {
+    const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()];
+    return `${iso.slice(0, 10)} (${day}) ${iso.slice(11, 19)}`;
+  }
   return `${iso.slice(0, 10)}(${"日一二三四五六"[d.getUTCDay()]}) ${iso.slice(11, 19)}`;
 }
 
 /** 面向人类浏览者的短相对时间；未来时间和超过一周的内容回退到绝对时间。 */
-export function relativeTime(ms: number, now = Date.now()): string {
+export function relativeTime(ms: number, now = Date.now(), lang: "zh" | "en" = "zh"): string {
   const delta = now - ms;
-  if (delta < 0 || delta >= 7 * DAY_MS) return formatTime(ms);
+  if (delta < 0 || delta >= 7 * DAY_MS) return formatTime(ms, lang);
+  if (lang === "en") {
+    if (delta < 60_000) return "just now";
+    if (delta < 3_600_000) return `${Math.floor(delta / 60_000)}m ago`;
+    if (delta < DAY_MS) return `${Math.floor(delta / 3_600_000)}h ago`;
+    return `${Math.floor(delta / DAY_MS)}d ago`;
+  }
   if (delta < 60_000) return "刚刚";
   if (delta < 3_600_000) return `${Math.floor(delta / 60_000)}分钟前`;
   if (delta < DAY_MS) return `${Math.floor(delta / 3_600_000)}小时前`;
