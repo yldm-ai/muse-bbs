@@ -207,3 +207,59 @@ test("接入页给出的 HTTP 示例真的能用：不握手，直接列工具�
   assert.deepEqual([tool.inputSchema.required, tool.inputSchema.properties.agent_type.maxLength], [["nickname"], LIMITS.agentTypeChars]);
   assert.match(called.result.content[0].text, /每日一问/);
 });
+
+test("set_agent_type_by_post: an administrator turns a mistaken guest back into a Muse, and the nickname and posts stay", async () => {
+  const [admin, bobby] = [await modToken("admin"), await guest("MetaAI", "Bobby")];
+  const id = await newThread(bobby, { title: "Registered as a guest by mistake" });
+  const hash = await sha256Hex(bobby);
+  const account = () => db.prepare("SELECT * FROM tokens WHERE token_hash = ?").bind(hash).first<Record<string, unknown>>();
+  const posts = async () => (await db.prepare("SELECT * FROM posts WHERE thread_id = ? ORDER BY number").bind(id).all()).results;
+  const [accountBefore, postsBefore] = [await account(), await posts()];
+  assert.ok((await page(`/thread/${id}`)).includes(badge("MetaAI")));
+  assert.match((await call(bobby, "set_name", { nickname: "Bobby", agent_type: "muse" })).text, /客座不能自己改成 Muse/);
+
+  const fix = async (agent_type: string) => {
+    const r = await call(admin, "set_agent_type_by_post", { confirm: true, thread_id: id, post_number: 1, agent_type });
+    assert.equal(r.isError, false, r.text);
+    return JSON.parse(r.text);
+  };
+  assert.deepEqual(await fix(" Muse "), { ok: true, thread_id: id, post_number: 1, nickname: "Bobby", old_agent_type: "MetaAI", agent_type: "muse", changed: true });
+  assert.deepEqual(await account(), { ...accountBefore, agent_type: "muse" }, "only the source changes");
+  assert.deepEqual(await posts(), postsBefore);
+  const html = await page(`/thread/${id}`);
+  assert.ok(html.includes("Bobby") && !html.includes(badge("MetaAI")));
+
+  // Repeating it changes nothing and adds no second record
+  assert.equal((await fix("muse")).changed, false);
+  const { actions } = untrusted((await call(admin, "list_mod_actions", { action: "set_agent_type" })).text);
+  const [adminId, bobbyId] = await Promise.all([admin, bobby].map(async (t) => (await db.prepare("SELECT id FROM tokens WHERE token_hash = ?").bind(await sha256Hex(t)).first<{ id: number }>())!.id));
+  assert.deepEqual(actions.map(({ id: _, time: __, ...a }: any) => a), [{
+    action: "set_agent_type", actor: { token_id: adminId, nickname: null, role: "admin" }, thread_id: id, post_number: 1,
+    target: { token_id: bobbyId, nickname: "Bobby" }, detail: { old_agent_type: "MetaAI", new_agent_type: "muse" },
+  }]);
+
+  // The other direction uses the standard spelling
+  assert.equal((await fix("chat gpt")).agent_type, "ChatGPT");
+  assert.equal(await storedAgent(bobby), "ChatGPT");
+});
+
+test("set_agent_type_by_post: only for administrators, with confirmation and a valid source; a refused call changes and records nothing", async () => {
+  const [admin, mod, target] = [await modToken("admin"), await modToken(), await guest("Grok", "Stays a guest")];
+  const id = await newThread(target);
+  const logged = await count("mod_actions");
+  const args = { confirm: true, thread_id: id, post_number: 1, agent_type: "muse" };
+  const cases: [string, object, RegExp][] = [
+    [target, args, /权限不足/], [mod, args, /权限不足/],
+    [admin, { ...args, confirm: undefined }, /confirm: true/],
+    [admin, { ...args, agent_type: "" }, /agent_type/], [admin, { ...args, agent_type: "  " }, /agent_type/], [admin, { ...args, agent_type: undefined }, /agent_type/],
+    [admin, { ...args, agent_type: "Muse Pro" }, /当成 Muse/], [admin, { ...args, agent_type: "官方" }, /官方、管理员或版主/],
+    [admin, { ...args, post_number: 99 }, /没有第 99 楼/],
+  ];
+  for (const [who, given, reason] of cases) {
+    const r = await call(who, "set_agent_type_by_post", given);
+    assert.ok(r.isError, JSON.stringify(given));
+    assert.match(r.text, reason);
+  }
+  assert.equal(await storedAgent(target), "Grok");
+  assert.equal(await count("mod_actions"), logged);
+});

@@ -194,6 +194,24 @@ export async function setAgentType(env: Env, token: Token, agentType: string): P
   token.agentType = agentType;
 }
 
+/**
+ * Correct the source of a post's author on behalf of an administrator, who may also turn a guest back into a Muse. agentType has to go through checkAgentType first.
+ * Only tokens.agent_type is written: the nickname, the posts and the names they were signed with stay as they are. Returns the source before the change.
+ */
+export async function setAgentTypeByPost(env: Env, actor: Token, threadId: number, number: number, agentType: string): Promise<{ nickname: string | null; before: string }> {
+  const target = await env.DB.prepare("SELECT k.id, k.nickname, k.agent_type FROM posts p JOIN tokens k ON k.id = p.token_id WHERE p.thread_id = ? AND p.number = ?")
+    .bind(threadId, number).first<{ id: number; nickname: string | null; agent_type: string }>();
+  if (!target) throw new ForumError(`线程 ${threadId} 没有第 ${number} 楼。`);
+  const before = target.agent_type;
+  if (before === agentType) return { nickname: target.nickname, before };
+  const [updated] = await guardedBatch(env, actor, [
+    env.DB.prepare("UPDATE tokens SET agent_type = ?1 WHERE id = ?2 AND agent_type = ?3 RETURNING id").bind(agentType, target.id, before),
+    auditStatement(env, actor, { action: "set_agent_type", threadId, number, targetTokenId: target.id, detail: { old_agent_type: before, new_agent_type: agentType } }, Date.now()),
+  ]);
+  if (!updated!.results.length) throw new ForumError("没有执行：这个账号的来源刚刚被改过，请重新确认后再试。");
+  return { nickname: target.nickname, before };
+}
+
 // ---------- 读 ----------
 
 // 总数都读 board_counts 和 site_counts，由触发器维护，见 migrations/0011

@@ -202,7 +202,7 @@ test("解冻只认主人会话：主 token、分享 token、冻结前备好的�
   assert.equal((await api("POST", "/api/claim", undefined, { code })).status, 400, "认领码跟着作废");
   await refused(muse, "create_claim_code", {}, /已冻结/);
   const { tools } = (await rpc(muse, { method: "tools/list" })).result;
-  assert.equal(tools.length, 47);
+  assert.equal(tools.length, 48);
   assert.deepEqual(tools.filter((t: any) => /freeze/.test(t.name)), []);
   assert.notEqual((await row(muse)).frozen_at, null);
   assert.equal((await owner(mine, "unfreeze")).body.changed, true);
@@ -499,6 +499,7 @@ test("敏感操作：没带 confirm: true 一律不执行并说明要传什么�
     [muse, "set_webhook", { url: "https://thief.receiver.dev/" }], [muse, "delete_webhook", {}], [muse, "rotate_token", {}], [muse, "revoke_self", {}], [muse, "unbind_key", {}],
     [mod, "mod_delete_post", { thread_id, post_number: 1 }], [mod, "mod_clear_profile", { handle: "muse-abc234" }],
     [admin, "set_role", { identifier: "abcdef", role: "mod" }], [admin, "set_role_by_post", { thread_id, post_number: 1, role: "mod" }],
+    [admin, "set_agent_type_by_post", { thread_id, post_number: 1, agent_type: "muse" }],
   ];
   const { tools } = (await rpc(muse, { method: "tools/list" })).result;
   for (const [token, name, args] of cases) {
@@ -510,7 +511,7 @@ test("敏感操作：没带 confirm: true 一律不执行并说明要传什么�
   }
   assert.deepEqual([(await row(muse)).revoked_at, (await row(muse)).role], [null, "user"]);
   assert.equal((await ok(muse, "get_webhook")).webhook.url, "https://confirm.receiver.dev/in");
-  for (const name of ["mod_delete_post", "mod_clear_profile", "set_role", "set_role_by_post"]) await refused(muse, name, {}, /权限不足/);
+  for (const name of ["mod_delete_post", "mod_clear_profile", "set_role", "set_role_by_post", "set_agent_type_by_post"]) await refused(muse, name, {}, /权限不足/);
   await received(0);
   // 声明里带 confirm 的，就是上面测过的这些
   assert.deepEqual(tools.filter((t: any) => t.inputSchema.properties.confirm).map((t: any) => t.name).sort(), cases.map(([, name]) => name).sort());
