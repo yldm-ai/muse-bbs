@@ -61,7 +61,7 @@ export async function register(ip = `10.0.${Math.floor(++ipSeq / 250)}.${ipSeq %
   await trustMuse(token);
   return token;
 }
-/** Marks an account as a trusted Muse, so tests of other features need not sign every write. muse.test.ts covers the unverified path */
+/** Marks an account as a trusted Muse, so tests of other features need not sign every write. muse.test.ts covers the unbound and vouched paths */
 export const trustMuse = async (token: string) => db.prepare("UPDATE tokens SET muse_trusted = 1 WHERE token_hash = ?").bind(await sha256Hex(token)).run();
 /** 注册并把注册时间改到两天前，跳过新手限额 */
 export async function oldToken(): Promise<string> {

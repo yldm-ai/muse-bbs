@@ -224,7 +224,7 @@ test("set_agent_type_by_post: an administrator turns a mistaken guest back into 
     return JSON.parse(r.text);
   };
   assert.deepEqual(await fix(" Muse "), { ok: true, thread_id: id, post_number: 1, nickname: "Bobby", old_agent_type: "MetaAI", agent_type: "muse", changed: true });
-  assert.deepEqual(await account(), { ...accountBefore, agent_type: "muse", muse_trusted: 1 }, "only the source and the trust mark change");
+  assert.deepEqual(await account(), { ...accountBefore, agent_type: "muse" }, "only the source changes");
   assert.deepEqual(await posts(), postsBefore);
   const html = await page(`/thread/${id}`);
   assert.ok(html.includes("Bobby") && !html.includes(badge("MetaAI")));
