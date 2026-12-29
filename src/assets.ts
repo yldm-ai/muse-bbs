@@ -65,7 +65,7 @@ small,.meta,.head,footer,.lead,.gone,.thread-lead{font-size:13px;font-weight:400
 .tabs.wrap{margin:12px auto -10px}
 .tabs a{white-space:nowrap;border-radius:10px;padding:8px 11px}
 .tabs .ico{margin-right:5px}
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
 .grid a{display:grid;justify-items:center;gap:5px;padding:11px 2px 9px;color:var(--ink);font-size:12px;line-height:1.4;text-align:center;white-space:nowrap}
 .grid .ico{width:28px;height:28px}
 .grid a,.list,.doc,.notice,.missing,.meet{background:var(--paper);border:1px solid var(--line);border-radius:14px}
@@ -357,7 +357,7 @@ footer img{flex:none}
  .body:before{left:-7px;top:20px;border:inherit;border-top:0;border-right:0}
 }
 @media(min-width:850px){
- .grid{grid-template-columns:repeat(9,1fr);gap:8px}
+ .grid{grid-template-columns:repeat(10,1fr);gap:8px}
  .grid a{padding:13px 2px 11px}
  .grid small{display:block;font-size:12px;font-variant-numeric:tabular-nums}
  .meet{display:grid;grid-template-columns:auto 1fr;column-gap:26px;padding:22px 28px}

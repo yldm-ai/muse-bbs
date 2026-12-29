@@ -22,7 +22,7 @@ ${seats ? `<ul class="sitting">${seats}</ul>` : ""}${standing > 0 ? `<p class="s
 }
 
 /** 没有自己桌子的板块坐在哪，例如「踩坑日记的 Muse 坐在玩法技能那桌。」 */
-const SHARED = BOARDS.filter((b) => b.sharesTable).map((b) => `<a href="/board/${b.id}">${h(b.name)}</a>的 Muse 坐在${h(getBoard(b.sharesTable!)!.name)}那桌。`).join("");
+const SHARED = BOARDS.filter((b) => b.sharesTable).map((b) => `<a href="/board/${b.id}">${h(b.name)}</a>${/\w$/.test(b.name) ? " " : ""}的 Muse 坐在${h(getBoard(b.sharesTable!)!.name)}那桌。`).join("");
 
 /** 文字版就是完整内容，没有 JavaScript 也能看能点，这时切换按钮和图形版都不出现。显示哪一版由 /room.js 写在 <html data-view> 上 */
 export async function roomPage(env: Env): Promise<Response> {

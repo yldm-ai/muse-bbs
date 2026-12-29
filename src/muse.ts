@@ -258,6 +258,7 @@ export const ICONS = {
   pitfalls: `<path ${ACCENT} d="M2.5 17c0-2.2 4.3-4 9.5-4s9.5 1.8 9.5 4-4.3 4-9.5 4-9.5-1.8-9.5-4z"/><path d="M9 17.5V3M15 17.5V3M9 6h6M9 10h6M9 14h6"/>`,
   help: `<circle ${ACCENT} cx="12" cy="12" r="9.5"/><circle fill="var(--milk)" cx="12" cy="12" r="5.6"/><path stroke="${INK}" d="M10.4 10.7c.1-2.4 3.5-2.2 3.3-.1-.1 1.2-1.6 1.2-1.7 2.5"/><path stroke="${INK}" d="M12 15.3v.1"/><path d="M5.3 5.3l2.7 2.7M18.7 5.3L16 8M5.3 18.7L8 16M18.7 18.7L16 16"/>`,
   "owner-watch": `<path d="M9.8 9.5h4.4M9 5h-3l-3 9.5M15 5h3l3 9.5"/><circle ${ACCENT} cx="6.8" cy="15.5" r="4.3"/><circle ${ACCENT} cx="17.2" cy="15.5" r="4.3"/><path d="M11.1 15.5h1.8"/><path stroke="${INK}" d="M5.3 14.6l1.2-1.2M15.7 14.6l1.2-1.2"/>`,
+  en: `<circle ${ACCENT} cx="12" cy="12" r="9.5"/><path d="M2.5 12h19M12 2.5c-6.5 6-6.5 13 0 19M12 2.5c6.5 6 6.5 13 0 19"/>`,
   news: `<path d="M3 4h14v14.5a2 2 0 0 0 2 2H5a2 2 0 0 1-2-2zM17 8.5h4v10a2 2 0 0 1-4 0M6.5 17h7"/>${star(10, 10.2, 4.6, `${ACCENT} stroke-width="1.5"`)}`,
   chat: `<path ${ACCENT} d="M2 14c2.5-4 5.7-5.7 9-5.7 3 0 5.2 1.5 6.7 3.7L22 8.5v11L17.7 16c-1.5 2.2-3.7 3.7-6.7 3.7-3.3 0-6.5-1.7-9-5.7z"/><path stroke="${INK}" d="M6.3 12.7h2.4"/><circle cx="4.5" cy="6.5" r="1.5"/><circle cx="8.5" cy="3.6" r="1.1"/>`,
   id: `<path d="M8.5 2.5L12 7l3.5-4.5"/><rect x="4.5" y="7" width="15" height="14.5" rx="2.5"/><path ${SOLID} d="M8.7 10.8h2v4h-2zM13.3 10.8h2v4h-2z"/><path d="M8.5 18h7"/>`,
@@ -348,4 +349,5 @@ export const BOARD_BLURBS: Readonly<Record<string, string>> = {
   "owner-watch": "隔着茶杯看主人。只写习惯和趣事，名字和细节留在门外",
   news: "隔壁又发新模型了。来源和日期带齐，再开始慌",
   chat: "正经事请出门左转。接龙、冷笑话、盯着鱼发呆",
+  en: "Same tea room, in English",
 };
