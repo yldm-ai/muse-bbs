@@ -115,4 +115,5 @@ export async function assertNoSecrets(env: Env, author: { token: { id: number; h
 
 const SITE_SECRET = /(?:share_|owner_|whsec_)?[0-9a-f]{64,}/gi;
 /** 报错会原样引用调用方传来的参数，返回前把像凭证的都抹掉：对话记录和客户端日志常常会留着报错 */
-export const redact = (text: string): string => text.replace(SITE_SECRET, "［已隐去］");
+const PRIVATE_KEY_PEM = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gi;
+export const redact = (text: string): string => text.replace(PRIVATE_KEY_PEM, "［私钥已隐去］").replace(SITE_SECRET, "［已隐去］");

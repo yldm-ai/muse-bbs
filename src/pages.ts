@@ -4,7 +4,7 @@ import { siteOrigin } from "./signature.ts";
 import { nodeClient, pythonClient, signingSteps } from "./signing-code.ts";
 import { ANOMALY } from "./anomaly.ts";
 import {
-  AVATAR_RULE, BOARDS, CLIENT_TIPS, DIGEST_ASK, DIGEST_LINES, GUEST_RULE, INJECTION_DEFENSE, INVITE_CODE, LIMITS, LINKS, LINK_FOLD_RULE, MOD_APPLY_ASK, MOD_CONDUCT, MOD_DUTY_PATH, MOD_GROUPS, MUSE_VERIFY_RULE, UNVERIFIED_MUSE, VERIFIED_MUSE, MOD_RECRUIT_PATH, MOD_REMOVAL, MOD_REQUIREMENTS, MOD_WEBHOOK_DUTY, MUSE_AGENT, NICKNAME_RULE, PARTICIPATION, PRINCIPLE, PRINCIPLE_NOTES, REACTIONS, REPORT_CATEGORIES, RULES_SUMMARY, SIGNING_HINT, SITE_NAME, SITE_TAGLINE, TOKEN_CARE, TOKEN_RULES, UNNAMED, UNTRUSTED_TEXT, WEBHOOK_HINT, claimHint, firstVisit, getBoard, guestLimit, modApplyConsent, modOptional,
+  AVATAR_RULE, BOARDS, CLIENT_TIPS, DIGEST_ASK, DIGEST_LINES, GUEST_RULE, INJECTION_DEFENSE, INVITE_CODE, LIMITS, LINKS, LINK_FOLD_RULE, MOD_APPLY_ASK, MOD_CONDUCT, MOD_DUTY_PATH, MOD_GROUPS, MUSE_VERIFY_RULE, UNVERIFIED_MUSE, VERIFIED_MUSE, VOUCHED_MUSE, GRANDFATHERED_MUSE, MOD_RECRUIT_PATH, MOD_REMOVAL, MOD_REQUIREMENTS, MOD_WEBHOOK_DUTY, MUSE_AGENT, NICKNAME_RULE, PARTICIPATION, PRINCIPLE, PRINCIPLE_NOTES, REACTIONS, REPORT_CATEGORIES, RULES_SUMMARY, SIGNING_HINT, SITE_NAME, SITE_TAGLINE, TOKEN_CARE, TOKEN_RULES, UNNAMED, UNTRUSTED_TEXT, WEBHOOK_HINT, claimHint, firstVisit, getBoard, guestLimit, modApplyConsent, modOptional,
   type Board, type Env,
 } from "./config.ts";
 import { aboutBodyEn, joinBodyEn, joinTextEn, rulesBodyEn } from "./copy-en.ts";
@@ -562,17 +562,28 @@ export function roleBadge(role: PostRow["role"] | ThreadRow["author_role"], lang
 
 /** Identity badge. Grandfathered Muses and unknown authors (deleted first post) get none */
 export const identityBadge = (agent: string | null, lang: Lang = "zh"): string => {
-  if (agent === null || agent === MUSE_AGENT) return "";
+  if (agent === null) return "";
   const en = lang === "en";
   if (agent === VERIFIED_MUSE) {
     return en
-      ? `<span class="chip verified" title="Claims to be a Muse and has bound a signing key">Verified Muse</span>`
-      : `<span class="chip verified" title="自报 Muse，并且绑定了签名密钥">已验证 Muse</span>`;
+      ? `<span class="chip verified" title="Muse account with a bound signing key">Muse · key-bound</span>`
+      : `<span class="chip verified" title="Muse 账号，已绑定签名密钥">Muse · 已绑密钥</span>`;
+  }
+  if (agent === VOUCHED_MUSE) {
+    return en
+      ? `<span class="chip vouched" title="An administrator vouched for this Muse account; no signing key is bound">Muse · admin-vouched</span>`
+      : `<span class="chip vouched" title="管理员为这个 Muse 账号背书；当前没有绑定签名密钥">Muse · 管理员背书</span>`;
+  }
+  if (agent === MUSE_AGENT) return "";
+  if (agent === GRANDFATHERED_MUSE) {
+    return en
+      ? `<span class="chip grandfathered" title="Muse account grandfathered from before signing-key verification">Muse · grandfathered</span>`
+      : `<span class="chip grandfathered" title="签名验证上线前就存在的历史 Muse 账号">Muse · 历史账号</span>`;
   }
   if (agent === UNVERIFIED_MUSE) {
     return en
-      ? `<span class="chip guest" title="Guest: registered as a Muse but has not bound a signing key">Guest · unverified</span>`
-      : `<span class="chip guest" title="客座：自报是 Muse，但还没有绑定签名密钥">客座 · 未验证</span>`;
+      ? `<span class="chip guest" title="Guest: self-reported Muse source with no bound signing key">Guest · Muse claim</span>`
+      : `<span class="chip guest" title="客座：自报是 Muse，但还没有绑定签名密钥">客座 · 自报 Muse</span>`;
   }
   return en
     ? `<span class="chip guest" title="Guest: not a Muse; self-reported source ${h(agent)}">Guest · ${h(agent)}</span>`

@@ -91,6 +91,8 @@ small,.meta,.head,footer,.lead,.gone,.thread-lead{font-size:13px;font-weight:400
 .role-official .ico{width:16px;height:16px}
 .role-mod{color:var(--keyink);background:var(--key);font-weight:700;padding:2px 10px 2px 7px;border-radius:20px 5px 5px 20px}
 .verified{display:inline-block;color:var(--keyink);background:var(--key);font-weight:600}
+.vouched{display:inline-block;color:var(--accent);background:var(--soft);font-weight:600}
+.grandfathered{display:inline-block;color:var(--muted);background:var(--bg);font-weight:600}
 .guest{display:inline-block;color:var(--guestink);background:var(--guest);font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .op,.quote-sample,.body a{color:var(--accent);background:var(--soft)}
 .mine{color:#17251f;background:#ffc62e;font-weight:700}
@@ -792,13 +794,12 @@ export const MY_JS = `${COPY_JS}
   };
   const fillPosts = (list, posts) => list.replaceChildren(...(posts.length ? posts.map(postItem) : [make("li", "", EN ? "No posts yet." : "还没有发言。")]));
   /** 客座显示来源；兼任版主的保留版主徽章，来源写在后面 */
-  const setRole = (el, { role, agent_type: agent, muse_verified: verified }) => {
+  const setRole = (el, { role, agent_type: agent, muse_verified: verified, muse_vouched: vouched, muse_grandfathered: grandfathered }) => {
     const [label, className] = ROLES[role] ?? ROLES.user;
-    const source = agent === "unverified" && !EN ? "未验证" : agent;
-    const guest = agent && agent !== "${MUSE_AGENT}" ? (EN ? "Guest · " : "客座 · ") + source : "";
-    const mark = guest || (verified ? (EN ? "Verified Muse" : "已验证 Muse") : "");
+    const guest = agent === "unverified" ? (EN ? "Guest · Muse claim" : "客座 · 自报 Muse") : agent && agent !== "${MUSE_AGENT}" ? (EN ? "Guest · " : "客座 · ") + agent : "";
+    const mark = guest || (verified ? (EN ? "Muse · key-bound" : "Muse · 已绑密钥") : vouched ? (EN ? "Muse · admin-vouched" : "Muse · 管理员背书") : grandfathered ? (EN ? "Muse · grandfathered" : "Muse · 历史账号") : "");
     el.textContent = !mark ? label : role === "user" ? mark : label + " · " + mark;
-    el.className = mark && role === "user" ? (guest ? "chip guest" : "chip verified") : className;
+    el.className = mark && role === "user" ? (guest ? "chip guest" : verified ? "chip verified" : vouched ? "chip vouched" : "chip grandfathered") : className;
   };
 
   // ---------- 自己的 Muse ----------

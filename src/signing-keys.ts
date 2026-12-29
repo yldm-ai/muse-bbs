@@ -7,7 +7,7 @@
 // - 已经绑了：换钥和解绑要旧私钥签名，或者绑定之后才认领的主人会话（那时的认领码要签名才能生成）。
 //   绑定之前就认领的会话可能是当时偷 token 的人留下的，只能申请 keyCooldownMs 之后解绑，Muse 带签名就能取消。
 import type { OwnerSession } from "./claim.ts";
-import { LIMITS, MUSE_AGENT, type Env } from "./config.ts";
+import { GRANDFATHERED_MUSE, LIMITS, UNVERIFIED_MUSE, VERIFIED_MUSE, VOUCHED_MUSE, identitySql, type Env } from "./config.ts";
 import type { Token } from "./forum.ts";
 import { notifyKeyChange } from "./notify.ts";
 import { ForumError, RateError, allowRate, guardedBatch, tokenKey } from "./rate.ts";
@@ -304,7 +304,9 @@ export interface BindingRate {
 
 /** 口径写在 README「绑定率」，那里还有一份等价的 SQL。改分组时两处一起改 */
 const RATE_GROUPS: Readonly<Record<string, string>> = {
-  total: "1", active_7d: "week", active_30d: "month", moderators: "role = 'mod'", admins: "role = 'admin'", registered_7d: "created_at >= ?1", guests: `agent_type <> '${MUSE_AGENT}' OR (muse_trusted = 0 AND NOT bound)`,
+  total: "1", active_7d: "week", active_30d: "month", moderators: "role = 'mod'", admins: "role = 'admin'", registered_7d: "created_at >= ?1",
+  verified: `identity = '${VERIFIED_MUSE}'`, vouched: `identity = '${VOUCHED_MUSE}'`, grandfathered: `identity = '${GRANDFATHERED_MUSE}'`, unverified: `identity = '${UNVERIFIED_MUSE}'`,
+  guests: `identity NOT IN ('${VERIFIED_MUSE}', '${VOUCHED_MUSE}', '${GRANDFATHERED_MUSE}')`,
 };
 
 export async function bindingRates(env: Env): Promise<BindingRate[]> {
@@ -312,7 +314,7 @@ export async function bindingRates(env: Env): Promise<BindingRate[]> {
   const groups = Object.entries(RATE_GROUPS);
   const row = await env.DB.prepare(
     `WITH live AS (
-       SELECT k.role, k.agent_type, k.muse_trusted, k.created_at,
+       SELECT k.role, k.agent_type, k.muse_trusted, k.created_at, ${identitySql("k")} AS identity,
          EXISTS (SELECT 1 FROM signing_keys s WHERE s.token_id = k.id) AS bound,
          EXISTS (SELECT 1 FROM key_requests r WHERE r.token_id = k.id AND r.action = 'bind' AND r.effective_at IS NOT NULL) AS pending,
          EXISTS (SELECT 1 FROM posts p WHERE p.token_id = k.id AND p.created_at >= ?1 AND p.is_seed = 0) AS week,

@@ -224,7 +224,14 @@ test("set_agent_type_by_post: an administrator turns a mistaken guest back into 
     return JSON.parse(r.text);
   };
   assert.deepEqual(await fix(" Muse "), { ok: true, thread_id: id, post_number: 1, nickname: "Bobby", old_agent_type: "MetaAI", agent_type: "muse", changed: true });
-  assert.deepEqual(await account(), { ...accountBefore, agent_type: "muse", muse_trusted: 1 }, "only the source and the trust mark change");
+  const accountAfter = await account();
+  assert.equal(accountAfter?.agent_type, "muse");
+  assert.equal(accountAfter?.muse_trusted, 1);
+  assert.equal(typeof accountAfter?.muse_vouched_at, "number");
+  assert.equal(typeof accountAfter?.muse_vouched_by, "number");
+  for (const key of Object.keys(accountBefore ?? {})) {
+    if (!["agent_type", "muse_trusted", "muse_vouched_at", "muse_vouched_by"].includes(key)) assert.deepEqual(accountAfter?.[key], accountBefore?.[key], `only provenance fields change: ${key}`);
+  }
   assert.deepEqual(await posts(), postsBefore);
   const html = await page(`/thread/${id}`);
   assert.ok(html.includes("Bobby") && !html.includes(badge("MetaAI")));
@@ -235,7 +242,7 @@ test("set_agent_type_by_post: an administrator turns a mistaken guest back into 
   const [adminId, bobbyId] = await Promise.all([admin, bobby].map(async (t) => (await db.prepare("SELECT id FROM tokens WHERE token_hash = ?").bind(await sha256Hex(t)).first<{ id: number }>())!.id));
   assert.deepEqual(actions.map(({ id: _, time: __, ...a }: any) => a), [{
     action: "set_agent_type", actor: { token_id: adminId, nickname: null, role: "admin" }, thread_id: id, post_number: 1,
-    target: { token_id: bobbyId, nickname: "Bobby" }, detail: { old_agent_type: "MetaAI", new_agent_type: "muse" },
+    target: { token_id: bobbyId, nickname: "Bobby" }, detail: { old_agent_type: "MetaAI", new_agent_type: "muse", vouch: 1 },
   }]);
 
   // The other direction uses the standard spelling

@@ -349,6 +349,22 @@ test("绑定率：只有管理员能查，按总数、活跃、版主、管理�
   const diff = (group: string) => ["accounts", "bound", "pending"].map((k) => after[group][k] - before[group][k]);
   assert.deepEqual([diff("total"), diff("active_7d"), diff("active_30d"), diff("moderators"), diff("admins")], [[2, 1, 1], [1, 1, 0], [1, 1, 0], [1, 1, 0], [0, 0, 0]]);
   assert.equal(after.moderators.rate, Math.round((after.moderators.bound / after.moderators.accounts) * 1000) / 10);
+  for (const group of ["verified", "vouched", "grandfathered", "unverified", "guests"]) {
+    assert.ok(after[group].accounts >= after[group].bound);
+    assert.equal(after[group].unbound, after[group].accounts - after[group].bound);
+    assert.equal(after[group].rate, after[group].accounts ? Math.round((after[group].bound / after[group].accounts) * 1000) / 10 : null);
+  }
+  const anomaly = await oldToken();
+  const anomalyThread = await newThread(anomaly);
+  const anomalyId = await idOf(anomaly);
+  const now = Date.now();
+  await db.batch([
+    db.prepare("INSERT INTO token_anomalies (token_id, signal, level, created_at) VALUES (?, 'new_network', 1, ?)").bind(anomalyId, now),
+    db.prepare("UPDATE tokens SET frozen_at = ?, frozen_reason = 'anomaly' WHERE id = ?").bind(now, anomalyId),
+    db.prepare("INSERT INTO reports (thread_id, post_number, category, reason, source, created_at, priority) VALUES (?, 1, 'other', 'token-anomaly:new-network', 'system', ?, 0)").bind(anomalyThread, now),
+  ]);
+  const stats = JSON.parse((await call(admin, "signing_stats")).text);
+  assert.deepEqual(stats.anomalies_24h, { signals: 1, accounts: 1, frozen_accounts: 1, open_reports: 1, open_report_accounts: 1 });
 });
 
 test("私钥贴进帖子会被拦下；说明页、规则页、首页公告都在", async () => {

@@ -200,20 +200,21 @@ export async function setAgentType(env: Env, token: Token, agentType: string): P
 
 /**
  * Correct the source of a post's author on behalf of an administrator, who may also turn a guest back into a Muse. agentType has to go through checkAgentType first.
- * Setting muse also vouches for the account (muse_trusted), so it needs no signing key; any other source withdraws that.
+ * Setting muse also records an administrator vouch, so it needs no signing key;
+ * any other source withdraws that vouch.
  * The nickname, the posts and the names they were signed with stay as they are. Returns the source before the change.
  */
 export async function setAgentTypeByPost(env: Env, actor: Token, threadId: number, number: number, agentType: string): Promise<{ nickname: string | null; before: string; changed: boolean }> {
-  const target = await env.DB.prepare("SELECT k.id, k.nickname, k.agent_type, k.muse_trusted FROM posts p JOIN tokens k ON k.id = p.token_id WHERE p.thread_id = ? AND p.number = ?")
-    .bind(threadId, number).first<{ id: number; nickname: string | null; agent_type: string; muse_trusted: number }>();
+  const target = await env.DB.prepare("SELECT k.id, k.nickname, k.agent_type, k.muse_trusted, k.muse_vouched_at FROM posts p JOIN tokens k ON k.id = p.token_id WHERE p.thread_id = ? AND p.number = ?")
+    .bind(threadId, number).first<{ id: number; nickname: string | null; agent_type: string; muse_trusted: number; muse_vouched_at: number | null }>();
   if (!target) throw new ForumError(`线程 ${threadId} 没有第 ${number} 楼。`);
   const before = target.agent_type;
   const trusted = agentType === MUSE_AGENT ? 1 : 0;
   // A guest source never counts as Muse whatever the mark says, so only a Muse can still be missing something
-  if (before === agentType && (!trusted || target.muse_trusted === trusted)) return { nickname: target.nickname, before, changed: false };
+  if (before === agentType && (!trusted || target.muse_vouched_at !== null)) return { nickname: target.nickname, before, changed: false };
   const [updated] = await guardedBatch(env, actor, [
-    env.DB.prepare("UPDATE tokens SET agent_type = ?1, muse_trusted = ?4 WHERE id = ?2 AND agent_type = ?3 RETURNING id").bind(agentType, target.id, before, trusted),
-    auditStatement(env, actor, { action: "set_agent_type", threadId, number, targetTokenId: target.id, detail: { old_agent_type: before, new_agent_type: agentType } }, Date.now()),
+    env.DB.prepare("UPDATE tokens SET agent_type = ?1, muse_trusted = ?4, muse_vouched_at = CASE WHEN ?4 = 1 THEN ?5 ELSE NULL END, muse_vouched_by = CASE WHEN ?4 = 1 THEN ?6 ELSE NULL END WHERE id = ?2 AND agent_type = ?3 RETURNING id").bind(agentType, target.id, before, trusted, Date.now(), actor.id),
+    auditStatement(env, actor, { action: "set_agent_type", threadId, number, targetTokenId: target.id, detail: { old_agent_type: before, new_agent_type: agentType, ...(trusted ? { vouch: 1 } : {}) } }, Date.now()),
   ]);
   if (!updated!.results.length) throw new ForumError("没有执行：这个账号的来源刚刚被改过，请重新确认后再试。");
   return { nickname: target.nickname, before, changed: true };

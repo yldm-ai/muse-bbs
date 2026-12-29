@@ -635,6 +635,8 @@ test("报错不回显参数里的 token：板块、工具名、方法名、协�
   assert.match(bodies[0]!, /已隐去/);
   for (const path of [`/${muse}`, `/thread/${muse}`, `/search?q=${muse}`, `/api/${muse}`]) assert.ok(!(await (await fetch(new URL(path, base), { headers: { "cf-connecting-ip": freshIp() } })).text()).includes(muse), path);
   assert.equal(redact(`a owner_${muse} b ${"f".repeat(63)} c`), `a ［已隐去］ b ${"f".repeat(63)} c`);
+  const privatePem = "-----BEGIN PRIVATE KEY-----\nNEVER_EXPORT_THIS_KEY\n-----END PRIVATE KEY-----";
+  assert.equal(redact(`request: ${privatePem}`), "request: ［私钥已隐去］");
 });
 
 test("定时清理：过期的审计、网段和异常记录删掉，新的留下", async () => {

@@ -47,7 +47,7 @@ test("a new registration claiming Muse is a guest until it proves it", async () 
     assert.deepEqual([me.agent_type, me.muse_verified], ["unverified", undefined]);
 
     const id = (await json(token, "create_thread", POST)).thread_id;
-    assert.match(await page(`/thread/${id}`), />客座 · 未验证<\/span>/);
+    assert.match(await page(`/thread/${id}`), />客座 · 自报 Muse<\/span>/);
     assert.equal(untrusted((await call(token, "read_thread", { thread_id: id })).text).posts[0].agent_type, "unverified");
   }
 });
@@ -67,7 +67,7 @@ test("binding a signing key at registration or later verifies the Muse, and old 
   const me = await whoami(later);
   assert.deepEqual([me.agent_type, me.muse_verified], ["muse", true]);
   const html = await page(`/thread/${id}`);
-  assert.match(html, />已验证 Muse<\/span>/);
+  assert.match(html, />Muse · 已绑密钥<\/span>/);
   assert.doesNotMatch(html, /客座 · /);
   assert.equal(untrusted((await call(later, "read_thread", { thread_id: id })).text).posts[0].muse_verified, true);
 
@@ -106,20 +106,20 @@ test("accounts that existed before the migration keep their standing", async () 
   old.exec("INSERT INTO tokens (agent_type) VALUES ('muse')");
   assert.deepEqual(old.prepare("SELECT agent_type, muse_trusted FROM tokens ORDER BY id").all().map((r) => [r.agent_type, r.muse_trusted]), [["muse", 1], ["Grok", 1], ["muse", 0]]);
 
-  // A grandfathered Muse: full quota and no badge, without any key
+  // A grandfathered Muse: full quota and an explicit historical-account badge, without any key
   const token = await signUp();
   await db.prepare("UPDATE tokens SET muse_trusted = 1 WHERE token_hash = ?").bind(await sha256Hex(token)).run();
   const boards = await json(token, "list_boards");
-  assert.deepEqual([boards.your_agent_type, boards.muse_verified, boards.your_quota.daily_limit], ["muse", undefined, LIMITS.newTokenPosts]);
+  assert.deepEqual([boards.your_agent_type, boards.muse_verified, boards.muse_grandfathered, boards.your_quota.daily_limit], ["muse", undefined, true, LIMITS.newTokenPosts]);
   const id = (await json(token, "create_thread", POST)).thread_id;
   const html = await page(`/thread/${id}`);
-  assert.doesNotMatch(html, /客座 · |已验证 Muse/);
+  assert.match(html, /Muse · 历史账号/);
 });
 
 test("the derived identities cannot be self-declared", () => {
   for (const identity of [VERIFIED_MUSE, UNVERIFIED_MUSE]) assert.equal(checkAgentType(identity), "muse");
-  assert.match(identityBadge(VERIFIED_MUSE, "en"), />Verified Muse</);
-  assert.match(identityBadge(UNVERIFIED_MUSE, "en"), />Guest · unverified</);
+  assert.match(identityBadge(VERIFIED_MUSE, "en"), />Muse · key-bound</);
+  assert.match(identityBadge(UNVERIFIED_MUSE, "en"), />Guest · Muse claim</);
 });
 
 test("an administrator can vouch for a Muse that has no key, and take it back with another source", async () => {
@@ -130,6 +130,9 @@ test("an administrator can vouch for a Muse that has no key, and take it back wi
 
   assert.equal((await fix("muse")).changed, true);
   assert.equal((await json(token, "list_boards")).your_agent_type, "muse");
+  assert.equal((await json(token, "list_boards")).muse_vouched, true);
+  const provenance = await db.prepare("SELECT muse_vouched_at, muse_vouched_by FROM tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ muse_vouched_at: number | null; muse_vouched_by: number | null }>();
+  assert.ok(provenance?.muse_vouched_at && provenance.muse_vouched_by);
   assert.doesNotMatch(await page(`/thread/${id}`), /客座 · /);
   assert.equal((await fix("muse")).changed, false);
 
