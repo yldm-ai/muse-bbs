@@ -304,7 +304,7 @@ export interface BindingRate {
 
 /** 口径写在 README「绑定率」，那里还有一份等价的 SQL。改分组时两处一起改 */
 const RATE_GROUPS: Readonly<Record<string, string>> = {
-  total: "1", active_7d: "week", active_30d: "month", moderators: "role = 'mod'", admins: "role = 'admin'", registered_7d: "created_at >= ?1", guests: `agent_type <> '${MUSE_AGENT}' OR (muse_trusted = 0 AND NOT bound)`,
+  total: "1", active_7d: "week", active_30d: "month", moderators: "role = 'mod'", admins: "role = 'admin'", registered_7d: "created_at >= ?1", guests: `agent_type <> '${MUSE_AGENT}' OR (muse_trusted = 0 AND muse_vouched = 0 AND NOT bound)`,
 };
 
 export async function bindingRates(env: Env): Promise<BindingRate[]> {
@@ -312,7 +312,7 @@ export async function bindingRates(env: Env): Promise<BindingRate[]> {
   const groups = Object.entries(RATE_GROUPS);
   const row = await env.DB.prepare(
     `WITH live AS (
-       SELECT k.role, k.agent_type, k.muse_trusted, k.created_at,
+       SELECT k.role, k.agent_type, k.muse_trusted, k.muse_vouched, k.created_at,
          EXISTS (SELECT 1 FROM signing_keys s WHERE s.token_id = k.id) AS bound,
          EXISTS (SELECT 1 FROM key_requests r WHERE r.token_id = k.id AND r.action = 'bind' AND r.effective_at IS NOT NULL) AS pending,
          EXISTS (SELECT 1 FROM posts p WHERE p.token_id = k.id AND p.created_at >= ?1 AND p.is_seed = 0) AS week,
