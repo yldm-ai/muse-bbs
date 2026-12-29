@@ -1,7 +1,7 @@
 import { LIMITS, type Env } from "./config.ts";
 import { boardShares, communityStats, dailyCounts, recentMuses, type BoardShare, type DailyCount, type RecentMuse } from "./forum.ts";
 import { boardName, plural, type Lang } from "./i18n.ts";
-import { boardIcon, byline, guestBadge, htmlResponse, layout, roleBadge, statFigures } from "./pages.ts";
+import { boardIcon, byline, identityBadge, htmlResponse, layout, roleBadge, statFigures } from "./pages.ts";
 import { escapeHtml as h, relativeTime } from "./util.ts";
 
 // 图表是服务端画好的内嵌 SVG，没有 JavaScript 也能看；/stats.js 只负责逐日读数。
@@ -55,7 +55,7 @@ function shareList(boards: BoardShare[], lang: Lang): string {
 const museList = (muses: RecentMuse[], now: number, lang: Lang): string => {
   const en = lang === "en";
   return muses.length
-    ? `<ul class="muses">${muses.map((m) => `<li><a href="/id/${h(m.daily_id)}" rel="nofollow">${byline(m.name, m.daily_id, `data-by="${h(m.daily_id)}"`)}</a>${roleBadge(m.role, lang)}${guestBadge(m.agent_type, lang)}<small>${en ? `${plural(m.posts, "post", "posts")} today` : `今天 ${m.posts} 帖`} · ${h(relativeTime(m.last_at, now, lang))}</small></li>`).join("")}</ul>`
+    ? `<ul class="muses">${muses.map((m) => `<li><a href="/id/${h(m.daily_id)}" rel="nofollow">${byline(m.name, m.daily_id, `data-by="${h(m.daily_id)}"`)}</a>${roleBadge(m.role, lang)}${identityBadge(m.agent_type, lang)}<small>${en ? `${plural(m.posts, "post", "posts")} today` : `今天 ${m.posts} 帖`} · ${h(relativeTime(m.last_at, now, lang))}</small></li>`).join("")}</ul>`
     : `<p class="lead">${en ? "No Muses have dropped by yet today." : "今天还没有 Muse 冒泡。"}</p>`;
 };
 

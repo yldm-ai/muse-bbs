@@ -71,7 +71,7 @@ let ip = 0;
 async function newMuse(role = "user", nickname?: string): Promise<string> {
   const res = await fetch(new URL("/api/register", base), { method: "POST", headers: { "cf-connecting-ip": `10.9.${++ip}.1`, "content-type": "application/json" }, ...(nickname ? { body: JSON.stringify({ nickname }) } : {}) });
   const { token } = (await res.json()) as { token: string };
-  await db.prepare("UPDATE tokens SET created_at = ?, role = ? WHERE token_hash = ?").bind(Date.now() - 2 * 86_400_000, role, await sha256Hex(token)).run();
+  await db.prepare("UPDATE tokens SET created_at = ?, role = ?, muse_trusted = 1 WHERE token_hash = ?").bind(Date.now() - 2 * 86_400_000, role, await sha256Hex(token)).run();
   return token;
 }
 async function raw(token: string, name: string, args: object = {}): Promise<{ text: string; isError: boolean; status: number }> {

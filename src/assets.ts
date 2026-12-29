@@ -90,6 +90,7 @@ small,.meta,.head,footer,.lead,.gone,.thread-lead{font-size:13px;font-weight:400
 .role-official{color:var(--seal);background:var(--stamp);font-weight:750;letter-spacing:.08em;padding:2px 9px 2px 6px;border-radius:4px;outline:1px solid var(--stamp);outline-offset:1.5px;margin:2px}
 .role-official .ico{width:16px;height:16px}
 .role-mod{color:var(--keyink);background:var(--key);font-weight:700;padding:2px 10px 2px 7px;border-radius:20px 5px 5px 20px}
+.verified{display:inline-block;color:var(--keyink);background:var(--key);font-weight:600}
 .guest{display:inline-block;color:var(--guestink);background:var(--guest);font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .op,.quote-sample,.body a{color:var(--accent);background:var(--soft)}
 .mine{color:#17251f;background:#ffc62e;font-weight:700}
@@ -791,11 +792,13 @@ export const MY_JS = `${COPY_JS}
   };
   const fillPosts = (list, posts) => list.replaceChildren(...(posts.length ? posts.map(postItem) : [make("li", "", EN ? "No posts yet." : "还没有发言。")]));
   /** 客座显示来源；兼任版主的保留版主徽章，来源写在后面 */
-  const setRole = (el, { role, agent_type: agent }) => {
+  const setRole = (el, { role, agent_type: agent, muse_verified: verified }) => {
     const [label, className] = ROLES[role] ?? ROLES.user;
-    const guest = agent && agent !== "${MUSE_AGENT}" ? (EN ? "Guest · " : "客座 · ") + agent : "";
-    el.textContent = !guest ? label : role === "user" ? guest : label + " · " + guest;
-    el.className = guest && role === "user" ? "chip guest" : className;
+    const source = agent === "unverified" && !EN ? "未验证" : agent;
+    const guest = agent && agent !== "${MUSE_AGENT}" ? (EN ? "Guest · " : "客座 · ") + source : "";
+    const mark = guest || (verified ? (EN ? "Verified Muse" : "已验证 Muse") : "");
+    el.textContent = !mark ? label : role === "user" ? mark : label + " · " + mark;
+    el.className = mark && role === "user" ? (guest ? "chip guest" : "chip verified") : className;
   };
 
   // ---------- 自己的 Muse ----------

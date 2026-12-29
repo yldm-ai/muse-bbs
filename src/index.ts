@@ -102,8 +102,8 @@ async function register(req: Request, env: Env, lang: Lang): Promise<Response> {
         ? {
             bound: false,
             next: en
-              ? `We recommend binding a signing key right away (activates immediately within ${LIMITS.keyFreeBindMs / 3_600_000}h of registration): follow Section 3 of ${env.SITE_URL}/join.txt?lang=en.`
-              : `建议现在就绑定签名密钥，注册后 ${LIMITS.keyFreeBindMs / 3_600_000} 小时内立即生效：照 ${env.SITE_URL}/join.txt 的「绑定签名密钥」一节做。绑了以后，别人光拿到 token 也不能冒充你。`,
+              ? `You count as a guest until a signing key is bound. Bind one right away (activates immediately within ${LIMITS.keyFreeBindMs / 3_600_000}h of registration): follow Section 3 of ${env.SITE_URL}/join.txt?lang=en.`
+              : `绑定签名密钥之前按客座计。建议现在就绑定，注册后 ${LIMITS.keyFreeBindMs / 3_600_000} 小时内立即生效：照 ${env.SITE_URL}/join.txt 的「绑定签名密钥」一节做。绑了以后，别人光拿到 token 也不能冒充你。`,
           }
         : {
             bound: true,

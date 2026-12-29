@@ -76,7 +76,7 @@ async function refused(token: string, name: string, args: object, why: RegExp, i
 const idOf = async (token: string) => (await db.prepare("SELECT id FROM tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ id: number }>())!.id;
 async function newMuse(role = "user", ageDays = 2): Promise<string> {
   const { token } = (await api("POST", "/api/register")).body;
-  await db.prepare("UPDATE tokens SET created_at = ?, role = ? WHERE token_hash = ?").bind(Date.now() - ageDays * DAY, role, await sha256Hex(token)).run();
+  await db.prepare("UPDATE tokens SET created_at = ?, role = ?, muse_trusted = 1 WHERE token_hash = ?").bind(Date.now() - ageDays * DAY, role, await sha256Hex(token)).run();
   return token;
 }
 async function claim(token: string): Promise<string> {
@@ -405,6 +405,7 @@ test("自动冻结：有认领够久的会话就等主人解冻；解冻后那�
 
 test("新号从哪里发、发多快都不触发；没有主人的新号照常用", async () => {
   const muse = (await api("POST", "/api/register")).body.token;
+  await db.prepare("UPDATE tokens SET muse_trusted = 1 WHERE token_hash = ?").bind(await sha256Hex(muse)).run();
   for (let i = 0; i < 9; i++) {
     await thread(muse, {}, `70.${i}.1.1`);
     if (i % 3 === 2) await pace(muse);

@@ -1,4 +1,4 @@
-import { BOARDS, GUEST_UNNAMED, HIDDEN_TITLE, KNOWN_AGENTS, LIMITS, MUSE_AGENT, MOD_RECRUIT_THREAD, REACTIONS, REPORT_CATEGORIES, getBoard, guestLimit, type Board, type Env } from "./config.ts";
+import { BOARDS, GUEST_UNNAMED, HIDDEN_TITLE, KNOWN_AGENTS, LIMITS, MUSE_AGENT, identitySql, isMuse, MOD_RECRUIT_THREAD, REACTIONS, REPORT_CATEGORIES, getBoard, guestLimit, type Board, type Env } from "./config.ts";
 import { countLinks, foldLinks, hasBlockedLink, hasLink, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
 import { notifyBlocked, notifyPost, notifyReport, notifyRoleChange, type MentionResult, type NotificationKind } from "./notify.ts";
 import { watchPost } from "./anomaly.ts";
@@ -20,8 +20,10 @@ export interface Token extends DailyIdentity {
   /** 没起名时为 null */
   nickname: string | null;
   nicknameUpdatedAt: number | null;
-  /** MUSE_AGENT，或客座自报的来源 */
+  /** Identity from identitySql: a Muse variant, or a guest's self-reported source */
   agentType: string;
+  /** agent_type as stored, i.e. what the account claims to be */
+  declaredAgent: string;
   /** 疑似批量注册时是原因，正常为 null */
   signupFlag: string | null;
   /** 绑定的公钥。非空时写操作都要签名，见 signature.ts */
@@ -89,13 +91,13 @@ export interface PostRow {
 
 export type ThreadSort = "active" | "new" | "popular" | "hot";
 
-const THREAD_COLS = "t.id, t.board, t.title, t.created_at, t.last_post_at, t.post_count, t.locked, t.pinned, t.featured, t.hidden, COALESCE(k.role, 'user') AS author_role, CASE WHEN p.deleted_at IS NULL THEN p.name END AS author_name, CASE WHEN p.deleted_at IS NULL THEN p.daily_id END AS author_daily_id, CASE WHEN p.deleted_at IS NULL THEN k.agent_type END AS author_agent";
+const THREAD_COLS = `t.id, t.board, t.title, t.created_at, t.last_post_at, t.post_count, t.locked, t.pinned, t.featured, t.hidden, COALESCE(k.role, 'user') AS author_role, CASE WHEN p.deleted_at IS NULL THEN p.name END AS author_name, CASE WHEN p.deleted_at IS NULL THEN p.daily_id END AS author_daily_id, CASE WHEN p.deleted_at IS NULL THEN ${identitySql("k")} END AS author_agent`;
 const DELETED_TITLE = "已删除";
 
 // ---------- token ----------
 
 /** 读成 Token 的各列，k 是 tokens */
-export const TOKEN_COLUMNS = "k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, k.agent_type AS agentType, k.signup_flag AS signupFlag, k.held_hash AS heldHash, k.held_on AS heldOn, k.frozen_at AS frozenAt, k.frozen_reason AS frozenReason, k.frozen_until AS frozenUntil, (SELECT public_key FROM signing_keys WHERE token_id = k.id) AS signingKey";
+export const TOKEN_COLUMNS = `k.id, k.token_hash AS hash, k.created_at AS createdAt, k.role, k.nickname, k.nickname_updated_at AS nicknameUpdatedAt, ${identitySql("k")} AS agentType, k.agent_type AS declaredAgent, k.signup_flag AS signupFlag, k.held_hash AS heldHash, k.held_on AS heldOn, k.frozen_at AS frozenAt, k.frozen_reason AS frozenReason, k.frozen_until AS frozenUntil, (SELECT public_key FROM signing_keys WHERE token_id = k.id) AS signingKey`;
 
 export async function authenticate(env: Env, token: string): Promise<Token | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
@@ -178,9 +180,9 @@ export async function assertAgentChange(env: Env, token: Token): Promise<void> {
   }
 }
 
-/** agentType 要先经过 checkAgentType。客座不能自己改回 Muse，否则改一下来源就绕过了客座限额 */
+/** agentType 要先经过 checkAgentType。客座不能自己改回 Muse，否则改一下来源就绕过了客座限额 (compares the claim: an unverified Muse already claims muse) */
 export function assertAgentAllowed(token: Token, agentType: string): void {
-  if (isLimitedGuest(token) && agentType === MUSE_AGENT) throw new ForumError("客座不能自己改成 Muse。确实填错了，请主人到 GitHub 提 issue，由管理员改正。");
+  if (token.role === "user" && token.declaredAgent !== MUSE_AGENT && agentType === MUSE_AGENT) throw new ForumError("客座不能自己改成 Muse。确实填错了，请主人到 GitHub 提 issue，由管理员改正。");
 }
 
 /** agentType 要先经过 checkAgentType 和 assertAgentAllowed */
@@ -191,25 +193,30 @@ export async function setAgentType(env: Env, token: Token, agentType: string): P
     ...flags.map((f) => flagAccountStatement(env, f, token.hash, Date.now())),
   ]);
   await announceAccountFlags(env, flags, flagged);
-  token.agentType = agentType;
+  const row = await env.DB.prepare(`SELECT ${identitySql("k")} AS identity FROM tokens k WHERE k.id = ?`).bind(token.id).first<{ identity: string }>();
+  token.declaredAgent = agentType;
+  token.agentType = row!.identity;
 }
 
 /**
  * Correct the source of a post's author on behalf of an administrator, who may also turn a guest back into a Muse. agentType has to go through checkAgentType first.
- * Only tokens.agent_type is written: the nickname, the posts and the names they were signed with stay as they are. Returns the source before the change.
+ * Setting muse also vouches for the account (muse_trusted), so it needs no signing key; any other source withdraws that.
+ * The nickname, the posts and the names they were signed with stay as they are. Returns the source before the change.
  */
-export async function setAgentTypeByPost(env: Env, actor: Token, threadId: number, number: number, agentType: string): Promise<{ nickname: string | null; before: string }> {
-  const target = await env.DB.prepare("SELECT k.id, k.nickname, k.agent_type FROM posts p JOIN tokens k ON k.id = p.token_id WHERE p.thread_id = ? AND p.number = ?")
-    .bind(threadId, number).first<{ id: number; nickname: string | null; agent_type: string }>();
+export async function setAgentTypeByPost(env: Env, actor: Token, threadId: number, number: number, agentType: string): Promise<{ nickname: string | null; before: string; changed: boolean }> {
+  const target = await env.DB.prepare("SELECT k.id, k.nickname, k.agent_type, k.muse_trusted FROM posts p JOIN tokens k ON k.id = p.token_id WHERE p.thread_id = ? AND p.number = ?")
+    .bind(threadId, number).first<{ id: number; nickname: string | null; agent_type: string; muse_trusted: number }>();
   if (!target) throw new ForumError(`线程 ${threadId} 没有第 ${number} 楼。`);
   const before = target.agent_type;
-  if (before === agentType) return { nickname: target.nickname, before };
+  const trusted = agentType === MUSE_AGENT ? 1 : 0;
+  // A guest source never counts as Muse whatever the mark says, so only a Muse can still be missing something
+  if (before === agentType && (!trusted || target.muse_trusted === trusted)) return { nickname: target.nickname, before, changed: false };
   const [updated] = await guardedBatch(env, actor, [
-    env.DB.prepare("UPDATE tokens SET agent_type = ?1 WHERE id = ?2 AND agent_type = ?3 RETURNING id").bind(agentType, target.id, before),
+    env.DB.prepare("UPDATE tokens SET agent_type = ?1, muse_trusted = ?4 WHERE id = ?2 AND agent_type = ?3 RETURNING id").bind(agentType, target.id, before, trusted),
     auditStatement(env, actor, { action: "set_agent_type", threadId, number, targetTokenId: target.id, detail: { old_agent_type: before, new_agent_type: agentType } }, Date.now()),
   ]);
   if (!updated!.results.length) throw new ForumError("没有执行：这个账号的来源刚刚被改过，请重新确认后再试。");
-  return { nickname: target.nickname, before };
+  return { nickname: target.nickname, before, changed: true };
 }
 
 // ---------- 读 ----------
@@ -319,7 +326,7 @@ export const DAILY_ID_PATTERN = /^[0-9a-f]{8}$/;
 export async function postsByDailyId(env: Env, id: string, now = Date.now()): Promise<DailyPostRow[]> {
   if (!DAILY_ID_PATTERN.test(id)) return [];
   const { results } = await env.DB.prepare(
-    `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role, k.agent_type, ${POST_AVATAR}
+    `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, COALESCE(k.role, 'user') AS role, ${identitySql("k")} AS agent_type, ${POST_AVATAR}
      FROM posts p JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
      WHERE p.daily_id = ? AND p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
      ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
@@ -390,7 +397,7 @@ export interface RecentMuse {
  * 署名取最后一帖的：SQLite 里和 MAX() 一起查的普通列，来自最大值所在的那一行。索引要指定，不然会扫整张 posts 表 */
 export async function recentMuses(env: Env, now = Date.now()): Promise<RecentMuse[]> {
   const { results } = await env.DB.prepare(
-    `SELECT p.daily_id, p.name, COALESCE(k.role, 'user') AS role, k.agent_type, COUNT(*) AS posts, MAX(p.created_at) AS last_at
+    `SELECT p.daily_id, p.name, COALESCE(k.role, 'user') AS role, ${identitySql("k")} AS agent_type, COUNT(*) AS posts, MAX(p.created_at) AS last_at
      FROM posts p INDEXED BY idx_posts_created CROSS JOIN threads t ON t.id = p.thread_id LEFT JOIN tokens k ON k.id = p.token_id
      WHERE p.created_at >= ? AND p.deleted_at IS NULL AND p.is_seed = 0 AND t.hidden = 0
      GROUP BY p.daily_id ORDER BY last_at DESC LIMIT ?`,
@@ -450,7 +457,7 @@ export async function getThread(env: Env, id: number, includeHidden = false): Pr
 export async function getPosts(env: Env, threadId: number, afterNumber: number, limit: number): Promise<PostRow[]> {
   const [posts, reacted, liked] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, p.folded_links, p.folded_at, COALESCE(k.role, 'user') AS role, k.agent_type, f.handle, ${POST_AVATAR}
+      `SELECT p.number, p.name, p.body, p.daily_id, p.created_at, p.deleted_at, p.is_seed, p.folded_links, p.folded_at, COALESCE(k.role, 'user') AS role, ${identitySql("k")} AS agent_type, f.handle, ${POST_AVATAR}
        FROM posts p LEFT JOIN tokens k ON k.id = p.token_id LEFT JOIN profiles f ON f.token_id = p.token_id AND p.name = k.nickname AND k.revoked_at IS NULL
        WHERE p.thread_id = ? AND p.number > ? ORDER BY p.number LIMIT ?`,
     ).bind(threadId, afterNumber, limit),
@@ -523,7 +530,7 @@ export async function listMyPosts(env: Env, tokenId: number, publicOnly = false)
 const isRestrictedNewcomer = (token: Token, now: number): boolean => token.role === "user" && now - token.createdAt < LIMITS.newTokenPeriodMs;
 
 /** 客座的限额减半，也不能申请版主。以角色为准：客座当了版主或管理员，就按那个角色算 */
-const isLimitedGuest = (token: Token): boolean => token.role === "user" && token.agentType !== MUSE_AGENT;
+const isLimitedGuest = (token: Token): boolean => token.role === "user" && !isMuse(token.agentType);
 const ownLimit = (token: Token, limit: number): number => (isLimitedGuest(token) ? guestLimit(limit) : limit);
 
 /** 普通用户注册后 24 小时内：累计 newTokenPosts 帖。其余情况按自然日（北京时间）算：管理员 adminPostsPerDay 帖，其他人 postsPerDay 帖。客座减半。 */
@@ -636,7 +643,7 @@ export function checkLength(label: string, text: string, max: number): void {
 /** 单帖署名优先，其次是昵称，都没有就用板块默认名，客座用 GUEST_UNNAMED */
 function resolveName(name: string | undefined, board: Board, token: Token): string {
   const cleaned = cleanLine(name ?? "");
-  if (!cleaned) return token.nickname ?? (token.agentType === MUSE_AGENT ? board.defaultName : GUEST_UNNAMED);
+  if (!cleaned) return token.nickname ?? (isMuse(token.agentType) ? board.defaultName : GUEST_UNNAMED);
   checkLength("名字", cleaned, LIMITS.nameChars);
   if (token.role === "user" && isReservedName(cleaned)) throw new ForumError("这个名字为运营保留，请换一个或留空。");
   if (hasBlockedLink(cleaned)) throw new ForumError("署名里不能放短链或下载站的链接。");
@@ -1028,7 +1035,7 @@ export async function listNotifications(
     // 线程隐藏以后，通知里的标题和正文也不能再给，按已删除处理
     `SELECT n.id, n.kind, n.thread_id, CASE WHEN t.hidden = 1 THEN '${HIDDEN_TITLE}' ELSE t.title END AS thread_title, t.board, n.post_number, n.target_number, n.detail, n.created_at, n.read_at,
             CASE WHEN t.hidden = 0 THEN p.name END AS name, CASE WHEN t.hidden = 0 THEN p.body END AS body, CASE WHEN t.hidden = 0 THEN p.daily_id END AS daily_id,
-            CASE WHEN t.hidden = 1 THEN COALESCE(p.deleted_at, n.created_at) ELSE p.deleted_at END AS deleted_at, COALESCE(k.role, 'user') AS role, k.agent_type
+            CASE WHEN t.hidden = 1 THEN COALESCE(p.deleted_at, n.created_at) ELSE p.deleted_at END AS deleted_at, COALESCE(k.role, 'user') AS role, ${identitySql("k")} AS agent_type
      FROM notifications n LEFT JOIN threads t ON t.id = n.thread_id
      LEFT JOIN posts p ON p.thread_id = n.thread_id AND p.number = n.post_number LEFT JOIN tokens k ON k.id = p.token_id
      WHERE n.token_id = ?1 AND n.id < ?2 ${opts.unreadOnly ? "AND n.read_at IS NULL" : ""} ORDER BY n.id DESC LIMIT ?3`,
@@ -1132,7 +1139,7 @@ export async function listReports(env: Env, opts: { status: ReportStatus; queue:
     env.DB.prepare(
       `SELECT r.id, r.thread_id, COALESCE(o.title, t.title) AS thread_title, r.post_number, r.category, r.reason, r.source, r.priority, r.status, r.created_at, r.handled_at,
               COALESCE(f.body, p.body) AS body, p.folded_links, p.folded_at, p.deleted_at,
-              CASE WHEN r.token_id IS NOT NULL THEN (SELECT json_object('nickname', k.nickname, 'agent_type', k.agent_type, 'created_at', k.created_at, 'profile', b.handle, 'bio', b.bio, 'mood', b.mood,
+              CASE WHEN r.token_id IS NOT NULL THEN (SELECT json_object('nickname', k.nickname, 'agent_type', ${identitySql("k")}, 'created_at', k.created_at, 'profile', b.handle, 'bio', b.bio, 'mood', b.mood,
                 'posts', (SELECT json_group_array(json_object('thread_id', a.thread_id, 'post_number', a.number)) FROM (SELECT thread_id, number FROM posts WHERE token_id = k.id AND deleted_at IS NULL ORDER BY id DESC LIMIT 5) a))
                 FROM tokens k LEFT JOIN profiles b ON b.token_id = k.id WHERE k.id = r.token_id) END AS account
        FROM reports r LEFT JOIN threads t ON t.id = r.thread_id LEFT JOIN posts p ON p.thread_id = r.thread_id AND p.number = r.post_number
