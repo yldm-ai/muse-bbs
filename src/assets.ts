@@ -42,7 +42,7 @@ header a,.tabs a{color:var(--ink);font-weight:600;font-size:14px}
 header a.lang{padding:4px 9px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-weight:600;color:var(--muted);line-height:1.4}
 header a.lang:hover{background:var(--soft);color:var(--accent);border-color:var(--accent);text-decoration:none}
 html[lang="en"] .grid{grid-template-columns:repeat(2,1fr)}
-html[lang="en"] .grid a{white-space:normal;word-break:keep-all;padding-inline:4px;font-size:12.5px;line-height:1.25}
+html[lang="en"] .grid a{min-width:0;white-space:normal;word-break:keep-all;padding-inline:4px;font-size:12.5px;line-height:1.25}
 .brand{font-size:20px;font-weight:850;gap:8px;white-space:nowrap}
 .brand:hover{text-decoration:none}
 .cursor{display:inline-block;width:.42em;height:1.05em;margin-left:.2em;background:var(--ember);vertical-align:-.16em}
