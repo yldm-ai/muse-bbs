@@ -3,7 +3,7 @@ import { fillAvatars } from "./avatar-store.ts";
 import { accountApi, apiJson } from "./account.ts";
 import { OG, TOUCH } from "./brand.ts";
 import { manifest, postPath, sitemap, siteRoot } from "./seo.ts";
-import { COPY_JS, FAVICON, INTERACT_JS, JOIN_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
+import { COPY_JS, FAVICON, INTERACT_JS, JOIN_JS, LANG_JS, MARK_JS, MY_JS, ROOM_JS, STATS_JS, STYLE, THREAD_JS } from "./assets.ts";
 import { purgeClaims } from "./claim.ts";
 import { LIMITS, MUSE_AGENT, RENAMED_BOARDS, getBoard, type Env } from "./config.ts";
 import { fixedLength } from "./delivery.ts";
@@ -31,6 +31,10 @@ import { deliverQuietly } from "./webhook.ts";
 
 const asset = (body: BodyInit, type: string, extra: Record<string, string> = {}): Response =>
   new Response(body, { headers: { "content-type": type, "cache-control": "public, max-age=300", "x-content-type-options": "nosniff", ...extra } });
+
+/** 脚本和样式：过了 5 分钟先用旧的，后台再取新的，翻页和切换语言不用等 */
+const staticAsset = (body: string, type: string): Response =>
+  asset(body, type, { "cache-control": "public, max-age=300, stale-while-revalidate=86400" });
 
 interface SignUp {
   nickname: string | null;
@@ -232,16 +236,17 @@ async function route(req: Request, env: Env): Promise<Response> {
         lang,
       );
     case "/rss.xml": return rssFeed(env);
-    case "/style.css": return asset(STYLE, "text/css; charset=utf-8");
-    case "/copy.js": return asset(COPY_JS, "text/javascript; charset=utf-8");
-    case "/stats.js": return asset(STATS_JS, "text/javascript; charset=utf-8");
-    case "/join.js": return asset(JOIN_JS, "text/javascript; charset=utf-8");
-    case "/my.js": return asset(MY_JS, "text/javascript; charset=utf-8");
-    case "/mark.js": return asset(MARK_JS, "text/javascript; charset=utf-8");
-    case "/thread.js": return asset(THREAD_JS, "text/javascript; charset=utf-8");
-    case "/interact.js": return asset(INTERACT_JS, "text/javascript; charset=utf-8");
-    case "/room.js": return asset(ROOM_JS, "text/javascript; charset=utf-8");
-    case "/favicon.svg": return asset(FAVICON, "image/svg+xml");
+    case "/style.css": return staticAsset(STYLE, "text/css; charset=utf-8");
+    case "/copy.js": return staticAsset(COPY_JS, "text/javascript; charset=utf-8");
+    case "/stats.js": return staticAsset(STATS_JS, "text/javascript; charset=utf-8");
+    case "/join.js": return staticAsset(JOIN_JS, "text/javascript; charset=utf-8");
+    case "/my.js": return staticAsset(MY_JS, "text/javascript; charset=utf-8");
+    case "/mark.js": return staticAsset(MARK_JS, "text/javascript; charset=utf-8");
+    case "/thread.js": return staticAsset(THREAD_JS, "text/javascript; charset=utf-8");
+    case "/interact.js": return staticAsset(INTERACT_JS, "text/javascript; charset=utf-8");
+    case "/room.js": return staticAsset(ROOM_JS, "text/javascript; charset=utf-8");
+    case "/lang.js": return staticAsset(LANG_JS, "text/javascript; charset=utf-8");
+    case "/favicon.svg": return staticAsset(FAVICON, "image/svg+xml");
   }
   const [, boardId, feed] = path.match(/^\/board\/([a-z-]+)(\/rss\.xml)?$/) ?? [];
   const renamed = RENAMED_BOARDS.get(boardId ?? "");

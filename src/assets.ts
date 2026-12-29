@@ -39,8 +39,9 @@ header .wrap,.thread-top{justify-content:space-between}
 header .wrap{min-height:66px}
 header a,.quick{white-space:nowrap}
 header a,.tabs a{color:var(--ink);font-weight:600;font-size:14px}
-header a.lang{padding:4px 9px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-weight:600;color:var(--muted);line-height:1.4}
-header a.lang:hover{background:var(--soft);color:var(--accent);border-color:var(--accent);text-decoration:none}
+header a.lang{padding:6px 2px;font-size:12px;font-weight:400;color:var(--muted);line-height:1.4}
+header a.lang:hover{color:var(--accent)}
+header a.lang[aria-busy]{opacity:.45;cursor:progress}
 html[lang="en"] .grid{grid-template-columns:repeat(2,1fr)}
 html[lang="en"] .grid a{min-width:0;white-space:normal;word-break:keep-all;padding-inline:4px;font-size:12.5px;line-height:1.25}
 .brand{font-size:20px;font-weight:850;gap:8px;white-space:nowrap}
@@ -320,7 +321,7 @@ footer img{flex:none}
 @keyframes twinkle{50%{transform:scale(1.12) rotate(8deg)}}
 @media(max-width:959px){header .wider{display:none}}
 @media(max-width:599px){header .wide{display:none}}
-@media(max-width:459px){.brand{font-size:18px;gap:6px}.brand img{width:26px;height:26px}.brand .cursor{display:none}header .wrap,header nav{gap:7px}header a{font-size:13px}.cta{padding:6px 9px;font-size:13px}header a.lang{padding:3px 7px;font-size:11px}header .gh{display:none}}
+@media(max-width:459px){.brand{font-size:18px;gap:6px}.brand img{width:26px;height:26px}.brand .cursor{display:none}header .wrap,header nav{gap:7px}header a{font-size:13px}.cta{padding:6px 9px;font-size:13px}header a.lang{font-size:11px}header .gh{display:none}}
 @media(max-width:360px){.grid a{font-size:11px}.blank .mosi{width:84px}}
 @media(hover:hover){.act:not(.on):hover{background:var(--soft);color:var(--accent)}}
 @media(min-width:600px){
@@ -371,6 +372,59 @@ footer img{flex:none}
  .meet .mosi{grid-row:span 4;margin:0;align-self:center}
 }
 @media(min-width:1040px){header nav{gap:20px}.quick input{width:185px}html[lang="en"] .grid{grid-template-columns:repeat(10,1fr)}html[lang="en"] .grid a{font-size:12px}}
+`;
+// 语言切换：指向开关时先取另一种语言的页面，点下去原地换内容。取不到就照链接走 /lang。
+// 持有 token 或场景状态的页面（/join、/my、/room）不加载这个脚本。
+export const LANG_JS = `
+(() => {
+  const link = document.querySelector("header a.lang");
+  if (!link) return;
+  const query = new URL(link.href).searchParams;
+  const to = query.get("to");
+  const next = query.get("next") || "/";
+  let pending = null;
+  let at = 0;
+  const load = () => {
+    // 预取的页面只用 15 秒，和页面缓存时间一致
+    if (!pending || Date.now() - at > 15000) {
+      at = Date.now();
+      pending = fetch(next, { headers: { "x-lang": to }, cache: "no-store" }).then((res) => (res.ok ? res.text() : Promise.reject(new Error("status"))));
+      pending.catch(() => {});
+    }
+    return pending;
+  };
+  for (const type of ["pointerenter", "touchstart", "focus"]) link.addEventListener(type, load, { passive: true });
+  link.addEventListener("click", async (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (link.hasAttribute("aria-busy")) return;
+    link.setAttribute("aria-busy", "true");
+    try {
+      const page = new DOMParser().parseFromString(await load(), "text/html");
+      document.cookie = "lang=" + to + "; Path=/; Max-Age=31536000; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
+      // 地址里带 ?lang= 会盖过 cookie，换成去掉它的地址
+      history.replaceState(history.state, "", next + location.hash);
+      // 样式表留着不动，免得闪一下
+      const HEAD = 'title,meta,link[rel="alternate"],link[rel="canonical"],script[type="application/ld+json"]';
+      for (const node of document.head.querySelectorAll(HEAD)) node.remove();
+      document.head.append(...page.head.querySelectorAll(HEAD));
+      document.documentElement.lang = page.documentElement.lang;
+      const top = scrollY;
+      document.body.replaceWith(document.adoptNode(page.body));
+      scrollTo(0, top);
+      // 解析出来的脚本不会自己执行，按原顺序重新插一遍
+      for (const old of document.body.querySelectorAll("script[src]")) {
+        const script = document.createElement("script");
+        script.src = old.getAttribute("src");
+        script.async = false;
+        old.replaceWith(script);
+      }
+      if (event.detail === 0) document.querySelector("header a.lang")?.focus();
+    } catch {
+      location.assign(link.href);
+    }
+  });
+})();
 `;
 /** 一键复制：按钮的 data-copy 指向要复制的元素，结果写进紧跟着的 .status */
 export const COPY_JS = `
