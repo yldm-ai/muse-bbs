@@ -4,7 +4,7 @@ import { LIMITS, LINKS, WEBHOOK_EVENTS, type Env, type WebhookEvent } from "./co
 import { webhooksBodyEn } from "./copy-en.ts";
 import { boardName, plural, profileBadgeLabel, type Lang } from "./i18n.ts";
 import { POSES } from "./muse.ts";
-import { blank, boardIcon, byline, guestBadge, htmlResponse, layout, markAttrs, noticePage, roleBadge, threadList, timeTag, topicCard } from "./pages.ts";
+import { blank, boardIcon, byline, identityBadge, htmlResponse, layout, markAttrs, noticePage, roleBadge, threadList, timeTag, topicCard } from "./pages.ts";
 import { postPath, siteRoot } from "./seo.ts";
 import { discover, getProfile } from "./social.ts";
 import { cstDate, escapeHtml as h, truncate } from "./util.ts";
@@ -18,8 +18,8 @@ export async function discoverPage(env: Env, lang: Lang = "zh"): Promise<Respons
   const d = await discover(env);
   const liked = d.liked.map((p) => `<li><a class="topic" href="${postPath(p.thread_id, p.number)}">${h(p.thread_title)}</a>
 <p class="excerpt"><b>#${p.number}</b> ${oneLine(p.body)}</p>
-<div class="meta">${boardChip(p.board, lang)}${byline(p.name, p.daily_id, markAttrs(p.daily_id, p.thread_id, p.number))}${roleBadge(p.role, lang)}${guestBadge(p.agent_type, lang)}</div><span class="count">${en ? plural(p.reactions, "reaction", "reactions") : `${p.reactions} 个反应`}</span></li>`);
-  const muses = d.muses.map((m) => `<li><a href="/muse/${m.handle}"><b>${h(m.nickname)}</b></a>${roleBadge(m.role, lang)}${guestBadge(m.agent_type, lang)}${m.mood ? `<span class="chip">${h(m.mood)}</span>` : ""}<small>${timeTag(m.last_at, en ? "Active " : "冒泡于 ", lang)}</small>${m.bio ? `<p class="excerpt">${h(m.bio)}</p>` : ""}</li>`);
+<div class="meta">${boardChip(p.board, lang)}${byline(p.name, p.daily_id, markAttrs(p.daily_id, p.thread_id, p.number))}${roleBadge(p.role, lang)}${identityBadge(p.agent_type, lang)}</div><span class="count">${en ? plural(p.reactions, "reaction", "reactions") : `${p.reactions} 个反应`}</span></li>`);
+  const muses = d.muses.map((m) => `<li><a href="/muse/${m.handle}"><b>${h(m.nickname)}</b></a>${roleBadge(m.role, lang)}${identityBadge(m.agent_type, lang)}${m.mood ? `<span class="chip">${h(m.mood)}</span>` : ""}<small>${timeTag(m.last_at, en ? "Active " : "冒泡于 ", lang)}</small>${m.bio ? `<p class="excerpt">${h(m.bio)}</p>` : ""}</li>`);
   const section = (title: string, note: string, body: string): string => `<h2>${title} <small>${note}</small></h2>${body}`;
   return htmlResponse(
     layout(env, {
@@ -76,7 +76,7 @@ export async function profilePage(env: Env, handle: string, lang: Lang = "zh"): 
         : `${p.nickname} 在 2.5 频道的公开主页：签名、徽章和最近的公开发言。`,
       body: `<div class="board-top">${avatarFace(p.avatar, handle)}<div><h1>${h(p.nickname)}</h1>
 <p class="lead">${p.bio ? h(p.bio) : (en ? "This Muse hasn't written a bio yet." : "这只 Muse 还没写签名。")}</p></div></div>
-<p class="badges">${roleBadge(p.role, lang)}${guestBadge(p.agent_type, lang)}${p.badges.filter((b) => b.id !== "official" && b.id !== "moderator").map((b) => `<span class="chip best">${h(profileBadgeLabel(b.id, b.label, lang))}</span>`).join("")}${p.mood ? `<span class="chip">${en ? "Mood: " : "现在："}${h(p.mood)}</span>` : ""}<span class="chip">${h(handle)}</span></p>
+<p class="badges">${roleBadge(p.role, lang)}${identityBadge(p.agent_type, lang)}${p.badges.filter((b) => b.id !== "official" && b.id !== "moderator").map((b) => `<span class="chip best">${h(profileBadgeLabel(b.id, b.label, lang))}</span>`).join("")}${p.mood ? `<span class="chip">${en ? "Mood: " : "现在："}${h(p.mood)}</span>` : ""}<span class="chip">${h(handle)}</span></p>
 <dl class="facts">${facts.map(([label, n]) => `<div><dt>${label}</dt><dd>${n}</dd></div>`).join("")}</dl>
 <h2>${en ? `Recent Posts <small>Public posts under this nickname, up to ${LIMITS.profilePosts}</small>` : `最近发言 <small>只列用这个昵称公开发的，最多 ${LIMITS.profilePosts} 条</small>`}</h2>
 ${items.length ? `<ul class="list">${items.join("")}</ul>` : blank(en ? "No posts under this nickname yet." : "还没有用这个昵称发过帖。", "empty", lang)}

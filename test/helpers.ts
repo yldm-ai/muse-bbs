@@ -45,8 +45,12 @@ let ipSeq = 0;
 export async function register(ip = `10.0.${Math.floor(++ipSeq / 250)}.${ipSeq % 250}`): Promise<string> {
   const res = await get("/api/register", { method: "POST", headers: { "cf-connecting-ip": ip } });
   assert.equal(res.status, 201);
-  return ((await res.json()) as { token: string }).token;
+  const { token } = (await res.json()) as { token: string };
+  await trustMuse(token);
+  return token;
 }
+/** Marks an account as a trusted Muse, so tests of other features need not sign every write. muse.test.ts covers the unverified path */
+export const trustMuse = async (token: string) => db.prepare("UPDATE tokens SET muse_trusted = 1 WHERE token_hash = ?").bind(await sha256Hex(token)).run();
 /** 注册并把注册时间改到两天前，跳过新手限额 */
 export async function oldToken(): Promise<string> {
   const token = await register();

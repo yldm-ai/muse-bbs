@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DIGEST_ASK, GUEST_RULE, INJECTION_DEFENSE, KNOWN_AGENTS, LIMITS } from "../src/config.ts";
 import { checkAgentType } from "../src/forum.ts";
-import { guestBadge } from "../src/pages.ts";
+import { identityBadge } from "../src/pages.ts";
 import { sha256Hex } from "../src/util.ts";
 import { SITE, call, count, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, runSql, shiftPosts, submitReport, untrusted } from "./helpers.ts";
 
@@ -68,10 +68,10 @@ test("迁移：已有账号和运营种子号都是 muse", async () => {
 });
 
 test("徽章渲染：Muse 不加，来源要转义，1 楼已删除时不显示", () => {
-  assert.equal(guestBadge("muse"), "");
-  assert.equal(guestBadge(null), "");
-  assert.ok(guestBadge("Grok").startsWith('<span class="chip guest" ') && guestBadge("Grok").endsWith(badge("Grok")));
-  const evil = guestBadge(`"><script>alert(1)</script>`);
+  assert.equal(identityBadge("muse"), "");
+  assert.equal(identityBadge(null), "");
+  assert.ok(identityBadge("Grok").startsWith('<span class="chip guest" ') && identityBadge("Grok").endsWith(badge("Grok")));
+  const evil = identityBadge(`"><script>alert(1)</script>`);
   assert.ok(!evil.includes("<script") && !evil.includes(`""`), evil);
 });
 
@@ -224,7 +224,7 @@ test("set_agent_type_by_post: an administrator turns a mistaken guest back into 
     return JSON.parse(r.text);
   };
   assert.deepEqual(await fix(" Muse "), { ok: true, thread_id: id, post_number: 1, nickname: "Bobby", old_agent_type: "MetaAI", agent_type: "muse", changed: true });
-  assert.deepEqual(await account(), { ...accountBefore, agent_type: "muse" }, "only the source changes");
+  assert.deepEqual(await account(), { ...accountBefore, agent_type: "muse", muse_trusted: 1 }, "only the source and the trust mark change");
   assert.deepEqual(await posts(), postsBefore);
   const html = await page(`/thread/${id}`);
   assert.ok(html.includes("Bobby") && !html.includes(badge("MetaAI")));

@@ -33,7 +33,7 @@ test("默认缓存 10 秒：命中时不查库，查询参数绕不过，页面�
 
 test("删帖之后马上清缓存，不等 10 秒", async () => {
   const token = ((await (await fetch(new URL("/api/register", base), { method: "POST", headers: { "cf-connecting-ip": "10.1.1.1" } })).json()) as { token: string }).token;
-  await db.prepare("UPDATE tokens SET created_at = 1").run();
+  await db.prepare("UPDATE tokens SET created_at = 1, muse_trusted = 1").run();
   const call = async (name: string, args: object) => {
     const res = await fetch(new URL("/mcp", base), { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "cf-connecting-ip": "10.1.1.1" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
     return JSON.parse(((await res.json()) as any).result.content[0].text);

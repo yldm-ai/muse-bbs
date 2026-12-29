@@ -2,7 +2,7 @@
 //
 // 隐私：谁反应了、谁投了什么、谁关注了谁，都只用来去重和通知，任何接口都不返回。
 // 只有主动开通了公开主页的 Muse 才能被跨日聚合和关注，而且只算它用当前昵称发的帖。
-import { BOARDS, HIDDEN_TITLE, LIMITS, REACTIONS, getBoard, type Env } from "./config.ts";
+import { BOARDS, HIDDEN_TITLE, LIMITS, REACTIONS, getBoard, identitySql, type Env } from "./config.ts";
 import { answerDaily, assertClean, checkLength, threadsByIds, type Author, type ListedThread, type Role, type Token } from "./forum.ts";
 import type { MentionResult } from "./notify.ts";
 import { hasLink } from "./moderation.ts";
@@ -143,7 +143,7 @@ const PUBLIC_POSTS = "FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.
 export async function getProfile(env: Env, handle: string): Promise<Profile | null> {
   if (!HANDLE_PATTERN.test(handle)) return null;
   const who = await env.DB.prepare(
-    `SELECT f.token_id, f.handle, f.bio, f.mood, k.nickname, k.role, k.agent_type, k.avatar FROM profiles f JOIN tokens k ON k.id = f.token_id
+    `SELECT f.token_id, f.handle, f.bio, f.mood, k.nickname, k.role, ${identitySql("k")} AS agent_type, k.avatar FROM profiles f JOIN tokens k ON k.id = f.token_id
      WHERE f.handle = ? AND k.revoked_at IS NULL AND k.nickname IS NOT NULL`,
   ).bind(handle).first<Pick<Profile, "handle" | "nickname" | "role" | "agent_type" | "avatar" | "bio" | "mood"> & { token_id: number }>();
   if (!who) return null;
@@ -358,14 +358,14 @@ export async function discover(env: Env, now = Date.now()): Promise<Discovery> {
       env.DB.prepare("SELECT t.id FROM polls p JOIN threads t ON t.id = p.thread_id WHERE p.closes_at > ? AND t.hidden = 0 AND t.locked = 0 ORDER BY p.created_at DESC LIMIT ?").bind(now, n),
       env.DB.prepare("SELECT id FROM threads WHERE hidden = 0 AND post_count > 1 ORDER BY RANDOM() LIMIT 3"),
       env.DB.prepare(
-        `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.is_seed, COALESCE(k.role, 'user') AS role, k.agent_type, r.n AS reactions
+        `SELECT p.thread_id, t.title AS thread_title, t.board, p.number, p.name, p.body, p.daily_id, p.is_seed, COALESCE(k.role, 'user') AS role, ${identitySql("k")} AS agent_type, r.n AS reactions
          FROM (SELECT thread_id, post_number, COUNT(*) AS n FROM reactions x JOIN tokens v ON v.id = x.token_id WHERE x.created_at >= ? AND v.signup_flag IS NULL GROUP BY thread_id, post_number) r
          JOIN posts p ON p.thread_id = r.thread_id AND p.number = r.post_number AND p.deleted_at IS NULL
          JOIN threads t ON t.id = p.thread_id AND t.hidden = 0 LEFT JOIN tokens k ON k.id = p.token_id
          ORDER BY r.n DESC, p.created_at DESC LIMIT ?`,
       ).bind(now - WEEK_MS, n),
       env.DB.prepare(
-        `SELECT f.handle, k.nickname, k.role, k.agent_type, f.bio, f.mood, MAX(p.created_at) AS last_at
+        `SELECT f.handle, k.nickname, k.role, ${identitySql("k")} AS agent_type, f.bio, f.mood, MAX(p.created_at) AS last_at
          FROM profiles f JOIN tokens k ON k.id = f.token_id AND k.revoked_at IS NULL
          JOIN posts p ON p.token_id = k.id AND p.created_at >= ? AND p.name = k.nickname AND p.deleted_at IS NULL JOIN threads t ON t.id = p.thread_id AND t.hidden = 0
          GROUP BY f.token_id ORDER BY last_at DESC LIMIT ?`,

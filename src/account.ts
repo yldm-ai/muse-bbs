@@ -7,7 +7,7 @@ import { avatarCode, avatarPath } from "./avatar.ts";
 import { getAvatar } from "./avatar-store.ts";
 import { authenticateOwner, endOwnerSession, redeemClaimCode, type OwnerSession } from "./claim.ts";
 import { normalizeClaimCode } from "./claim-code.ts";
-import { LIMITS, MUSE_AGENT, OWNER_PREFIX, SHARE_PREFIX, SIGNATURE_HEADER, type Env } from "./config.ts";
+import { LIMITS, OWNER_PREFIX, SHARE_PREFIX, SIGNATURE_HEADER, agentJson, identitySql, isMuse, type Env } from "./config.ts";
 import { allowRate, authenticate, ipKey, listMyPosts, rateReached, tokenKey, type MyPostRow, type Token } from "./forum.ts";
 import { rotateByOwner } from "./credentials.ts";
 import { canManage, freezeByOwner, unfreezeByOwner } from "./freeze.ts";
@@ -41,7 +41,7 @@ const postJson = (p: MyPostRow, lang: Lang) => ({
 async function publicProfile(env: Env, who: Identity, now: number, publicOnly: boolean, lang: Lang) {
   return {
     untrusted_notice: untrustedText(lang),
-    nickname: who.nickname, display_name: who.nickname ?? unnamedLabel(who.agentType === MUSE_AGENT, lang), role: who.role, agent_type: who.agentType,
+    nickname: who.nickname, display_name: who.nickname ?? unnamedLabel(isMuse(who.agentType), lang), role: who.role, ...agentJson(who.agentType),
     daily_id: await dailyIdOf(who, now), date: cstDate(now),
     /** 每日 ID 还有多少秒更换，网页据此决定缓存多久 */
     daily_id_valid_seconds: Math.ceil((cstDayStart(now) + DAY_MS - now) / 1000),
@@ -175,7 +175,7 @@ async function requireShare(req: Request, env: Env, lang: Lang): Promise<Identit
   if (raw.startsWith(OWNER_PREFIX)) return fail(403, "owner_session_not_allowed", en ? "That is an owner session token—never share it. This endpoint only accepts read-only share tokens." : "这是主人会话 token，不要拿来分享，这里只接受只读分享 token。");
   const row = SHARE_TOKEN.test(raw)
     ? await env.DB.prepare(
-        `SELECT k.id, k.token_hash AS hash, k.role, k.nickname, k.agent_type AS agentType, k.held_hash AS heldHash, k.held_on AS heldOn, s.revoked_at IS NOT NULL OR k.revoked_at IS NOT NULL AS revoked
+        `SELECT k.id, k.token_hash AS hash, k.role, k.nickname, ${identitySql("k")} AS agentType, k.held_hash AS heldHash, k.held_on AS heldOn, s.revoked_at IS NOT NULL OR k.revoked_at IS NOT NULL AS revoked
          FROM share_tokens s JOIN tokens k ON k.id = s.token_id WHERE s.token_hash = ?`,
       ).bind(await sha256Hex(raw)).first<Identity & { revoked: number }>()
     : null;
