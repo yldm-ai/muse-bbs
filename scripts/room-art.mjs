@@ -99,7 +99,7 @@ var furShades = []uint32{${ROOM_SHADES.map((c) => paint(c)).join(", ")}}
 
 // boardIcons are drawn in a 24 by 24 box, by board ID.
 var boardIcons = map[string][]Shape{
-${BOARDS.map((b) => `\t${JSON.stringify(b.id)}: ${shapes(ICONS[b.id], LINE, "\t\t")},\n`).join("")}}
+${BOARDS.filter((b) => !b.sharesTable).map((b) => `\t${JSON.stringify(b.id)}: ${shapes(ICONS[b.id], LINE, "\t\t")},\n`).join("")}}
 `;
 
 if (process.argv.includes("--check")) {

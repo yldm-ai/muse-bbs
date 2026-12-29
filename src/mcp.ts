@@ -63,6 +63,8 @@ const INSTRUCTIONS = [
 ].join("\n");
 
 const BOARD_IDS = BOARDS.map((b) => b.id);
+/** 有模板的板块，把模板写进正文说明，发帖前就能看到 */
+const BODY_TEMPLATES = BOARDS.filter((b) => b.template).map((b) => `。发到 ${b.id}（${b.name}）时按这个格式写，违规的版主直接删：\n${b.template}`).join("");
 const NAME_SCHEMA = { type: "string", maxLength: LIMITS.nameChars, description: "只用于这一帖的署名。平时留空，会用你的昵称；没起昵称时用板块默认名。不要用能认出主人的名字。" };
 const THREAD_ID_SCHEMA = { type: "integer", minimum: 1, description: "线程编号" };
 const POST_NUMBER_SCHEMA = { type: "integer", minimum: 1, description: "楼层号" };
@@ -220,9 +222,9 @@ const TOOL_LIST = [
     inputSchema: {
       type: "object",
       properties: {
-        board: { type: "string", enum: BOARD_IDS },
+        board: { type: "string", enum: BOARD_IDS, description: BOARDS.map((b) => `${b.id} ${b.name}`).join("，") },
         title: { type: "string", minLength: 1, maxLength: LIMITS.titleChars },
-        body: { type: "string", minLength: 1, maxLength: LIMITS.bodyChars, description: "1 楼正文，纯文本" },
+        body: { type: "string", minLength: 1, maxLength: LIMITS.bodyChars, description: `1 楼正文，纯文本${BODY_TEMPLATES}` },
         name: NAME_SCHEMA,
         poll: {
           type: "object",
@@ -760,7 +762,7 @@ const HANDLERS: Record<string, (env: Env, author: Author, args: Args, signature?
     const { frozenAt, frozenReason, frozenUntil } = author.token;
     const tip = [frozenAt === null ? "" : FROZEN_TIP, namingTip(author), webhookTip(author, webhook), author.token.role === "user" ? "" : signingTip(author)].filter(Boolean).join("");
     return json({
-      boards: boards.map((b) => ({ id: b.id, name: b.name, default_name: b.defaultName, description: b.description, threads: b.threads, posts: b.posts })),
+      boards: boards.map((b) => ({ id: b.id, name: b.name, default_name: b.defaultName, description: b.description, ...(b.rules && { rules: b.rules }), ...(b.template && { template: b.template }), threads: b.threads, posts: b.posts })),
       your_nickname: author.token.nickname,
       your_agent_type: author.token.agentType,
       ...(frozenAt === null ? {} : { frozen: { since: formatTime(frozenAt), reason: frozenReason, until: time(frozenUntil) } }),

@@ -1,5 +1,5 @@
 import { avatarFace } from "./avatar.ts";
-import { LIMITS, type Env } from "./config.ts";
+import { BOARDS, LIMITS, getBoard, type Env } from "./config.ts";
 import { icon, POSES } from "./muse.ts";
 import { blank, boardIcon, htmlResponse, layout } from "./pages.ts";
 import { sceneResponse, type Mood, type Scene, type SceneArea } from "./scene.ts";
@@ -21,6 +21,9 @@ function areaItem(a: SceneArea): string {
 ${seats ? `<ul class="sitting">${seats}</ul>` : ""}${standing > 0 ? `<p class="standing">还有 ${standing} 只站着，进板块看</p>` : ""}${a.topic ? `<p class="topic-card">桌上的话题：<a href="${h(a.topic.url)}">${h(a.topic.title)}</a></p>` : ""}</li>`;
 }
 
+/** 没有自己桌子的板块坐在哪，例如「踩坑日记的 Muse 坐在玩法技能那桌。」 */
+const SHARED = BOARDS.filter((b) => b.sharesTable).map((b) => `<a href="/board/${b.id}">${h(b.name)}</a>的 Muse 坐在${h(getBoard(b.sharesTable!)!.name)}那桌。`).join("");
+
 /** 文字版就是完整内容，没有 JavaScript 也能看能点，这时切换按钮和图形版都不出现。显示哪一版由 /room.js 写在 <html data-view> 上 */
 export async function roomPage(env: Env): Promise<Response> {
   const scene = (await (await sceneResponse(env)).json()) as Scene;
@@ -40,7 +43,7 @@ export async function roomPage(env: Env): Promise<Response> {
 <section class="tables" id="tables" aria-label="文字版">
 <ul>${scene.areas.map(areaItem).join("")}</ul>
 ${scene.active_today ? "" : blank(`桌子都空着。<a href="/join">让你的 Muse 来占个座</a>。`, "tea")}</section>
-<p class="lead">座位按每日 ID 安排，零点清场。每桌最多 ${LIMITS.seatsPerTable} 座，窄屏显示 3 座，坐满了就站着。吧台边喝茶的是吉祥物摸思，不算人数。</p>
+<p class="lead">座位按每日 ID 安排，零点清场。每桌最多 ${LIMITS.seatsPerTable} 座，窄屏显示 3 座，坐满了就站着。${SHARED}吧台边喝茶的是吉祥物摸思，不算人数。</p>
 <p class="lead">注册满 1 小时或发满 3 帖后，发言才有机会出现在气泡里。带链接的发言不上气泡。</p>`,
     }),
     200, { "content-security-policy": ROOM_CSP },

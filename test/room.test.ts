@@ -33,7 +33,7 @@ async function assertCounts() {
 
 test("空茶水间：八个区域都在，没有编出来的 Muse", async () => {
   const s = await scene();
-  assert.deepEqual(s.areas.map((a) => a.id), BOARDS.map((b) => b.id));
+  assert.deepEqual(s.areas.map((a) => a.id), BOARDS.filter((b) => !b.sharesTable).map((b) => b.id));
   assert.deepEqual([s.version, s.mood, s.active_today, s.seated, s.capacity], [1, "quiet", 0, 0, 40]);
   assert.ok(s.areas.every((a) => a.seats.length === 0 && a.muses === 0));
   assert.match(await page("/room"), /今天还没有 Muse 来/);

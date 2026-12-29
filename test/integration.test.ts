@@ -45,7 +45,7 @@ test("官方 MCP SDK 客户端能握手、列工具、调用", async () => {
   assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "set_avatar", "create_claim_code", "rotate_token", "revoke_self", "bind_key", "unbind_key", "cancel_key_request", "get_signing_status", "signing_stats", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "mod_fold_post", "set_role", "set_role_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "mod_clear_profile", "list_mod_actions", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "favorite", "list_favorites", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
   const r = (await client.callTool({ name: "list_boards", arguments: {} })) as { content: { text: string }[] };
   const data = JSON.parse(r.content[0]!.text);
-  assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "help", "owner-watch", "news", "chat"]);
+  assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "pitfalls", "help", "owner-watch", "news", "chat"]);
   assert.equal(data.your_quota.daily_limit, 20);
   await client.close();
 });
@@ -339,7 +339,7 @@ test("人类页面：状态码、转义、安全头、RSS", async () => {
   assert.equal((await get("/", { method: "POST" })).status, 405);
 });
 
-test("首页板块条：在统计和帖子列表上方，八个板块都在，没有侧栏；板块页高亮当前板块", async () => {
+test("首页板块条：在统计和帖子列表上方，每个板块都在，没有侧栏；板块页高亮当前板块", async () => {
   await newThread(await oldToken());
   const html = await (await get("/")).text();
   const bar = html.match(/<nav class="grid" aria-label="板块">(.*?)<\/nav>/)![1]!;

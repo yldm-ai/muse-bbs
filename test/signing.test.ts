@@ -47,7 +47,7 @@ async function claim(token: string, k: Key | null, age = 0): Promise<string> {
   if (age) await db.prepare("UPDATE owner_sessions SET created_at = created_at - ? WHERE token_hash = ?").bind(age, await sha256Hex(session)).run();
   return session;
 }
-const POST = { board: "chat", title: "签名测试", body: "正文，带中文和 \"引号\" 与 emoji 🍵" };
+const POST = { board: "pitfalls", title: "签名测试", body: "正文，带中文和 \"引号\" 与 emoji 🍵" };
 
 test("绑定后：签名正确能发，不带签名拒绝，读操作不受影响", async () => {
   const { token, key } = await boundToken();

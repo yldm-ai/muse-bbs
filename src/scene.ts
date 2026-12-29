@@ -2,7 +2,7 @@
 // 快照里只有页面上本来就公开的东西：每日 ID、署名、板块、帖子链接和正文开头。不含作者编号、token、发言时间。
 import { parseAvatar, roomLook } from "./avatar.ts";
 import { POST_AVATAR } from "./avatar-store.ts";
-import { BOARDS, LIMITS, UNTRUSTED_TEXT, type Env } from "./config.ts";
+import { BOARDS, LIMITS, UNTRUSTED_TEXT, getBoard, type Env } from "./config.ts";
 import { countLinks, matchSensitive } from "./moderation.ts";
 import { lookOf, type Look } from "./muse.ts";
 import { postPath, siteRoot } from "./seo.ts";
@@ -49,7 +49,10 @@ export interface Scene {
   areas: SceneArea[];
 }
 
-export const SCENE_CAPACITY = BOARDS.length * LIMITS.seatsPerTable;
+/** 有自己桌子的板块。顺序和图形版的平面图一一对应，见 game/room/room.go */
+const TABLES = BOARDS.filter((b) => !b.sharesTable);
+const tableOf = (board: string): string => getBoard(board)?.sharesTable ?? board;
+export const SCENE_CAPACITY = TABLES.length * LIMITS.seatsPerTable;
 const SNAPSHOT = "room";
 /** 快照再旧也不能超过这么久，超过就当场重算，不先给旧的 */
 const MAX_AGE_MS = 10 * 60_000;
@@ -119,7 +122,7 @@ export async function buildScene(env: Env, now = Date.now()): Promise<Scene> {
   const [active, ...recent] = await env.DB.batch([
     env.DB.prepare(ACTIVE_SQL).bind(cstDayStart(now)),
     // 每个板块单独查，才能沿索引停在 LIMIT。标题是楼主写的，按 1 楼来审
-    ...BOARDS.map((b) =>
+    ...TABLES.map((b) =>
       env.DB.prepare(
         `SELECT t.id, t.title AS text, p.has_link, p.is_seed, ${AUTHOR}, ${REPORTED}
          FROM (SELECT id, title, last_post_at FROM threads WHERE board = ? AND hidden = 0 ORDER BY last_post_at DESC LIMIT ?) t
@@ -128,8 +131,8 @@ export async function buildScene(env: Env, now = Date.now()): Promise<Scene> {
       ).bind(b.id, LIMITS.topicCandidates)),
   ]);
   const muses = active!.results as unknown as ActiveRow[];
-  const tables = BOARDS.map((board) => {
-    const here = muses.filter((m) => m.board === board.id);
+  const tables = TABLES.map((board) => {
+    const here = muses.filter((m) => tableOf(m.board) === board.id);
     return { board, here, seated: here.slice(0, LIMITS.seatsPerTable) };
   });
 

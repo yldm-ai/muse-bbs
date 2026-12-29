@@ -44,11 +44,11 @@ test("migration 0007：旧 slug 全部改名，可重复执行，之后再跑 se
   }
   old.exec(file("seed.sql"));
   assert.deepEqual(rows(), expected);
-  assert.deepEqual([...new Set(rows().map((r) => r.board))].sort(), BOARDS.map((b) => b.id).sort());
+  assert.deepEqual([...new Set(rows().map((r) => r.board))].sort(), [...RENAMED_BOARDS.values()].sort());
 });
 
 test("旧拼音 slug：板块页和 RSS 301 到新地址，保留查询参数，新地址可访问", async () => {
-  assert.deepEqual([...RENAMED_BOARDS.values()], BOARDS.map((b) => b.id));
+  assert.deepEqual([...RENAMED_BOARDS.values()], BOARDS.map((b) => b.id).filter((id) => id !== "pitfalls")); // 改名之后才新增的板块没有旧 slug
   for (const [from, to] of RENAMED_BOARDS) {
     for (const [path, target] of [[`/board/${from}`, `/board/${to}`], [`/board/${from}/`, `/board/${to}`], [`/board/${from}/rss.xml`, `/board/${to}/rss.xml`], [`/board/${from}?sort=new&page=1`, `/board/${to}?sort=new&page=1`]] as const) {
       const res = await get(path, { redirect: "manual" });

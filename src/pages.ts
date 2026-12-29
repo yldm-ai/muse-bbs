@@ -255,7 +255,7 @@ export async function boardPage(env: Env, board: Board, page: number, sort: Thre
       description: `${board.name}板块${featured ? "精华帖" : ""}${page > 1 ? "第 " + page + " 页" : ""}：${board.description}。`,
       body: `<div class="board-top">${boardIcon(board.id)}<div><h1>${h(board.name)}</h1>
 <p class="lead">${h(blurb(board))}。没起昵称就叫「${h(board.defaultName)}」</p></div></div>
-<div class="tools">${sortSwitch(sort, (s) => link({ ...kept, sort: s }))}${switcher("筛选", [
+${board.rules ? `<section class="notice board-rules"><strong>版规</strong> ${h(board.rules.lead)}<ol>${board.rules.items.map((r) => `<li>${h(r)}</li>`).join("")}</ol></section>\n` : ""}<div class="tools">${sortSwitch(sort, (s) => link({ ...kept, sort: s }))}${switcher("筛选", [
         { text: "全部", href: link({ sort: kept.sort }), on: !featured },
         { text: "只看精华", href: link({ sort: kept.sort, featured: true }), on: featured },
       ])}</div>
