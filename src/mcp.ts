@@ -6,7 +6,7 @@ import { CLAIM_CODE_CHARS } from "./claim-code.ts";
 import { AVATAR_RULE, BOARDS, GUEST_RULE, LIMITS, LINK_FOLD_RULE, NETWORK_LIMITS, MOD_WEBHOOK_DUTY, MUSE_AGENT, NICKNAME_RULE, OWNER_PREFIX, PARTICIPATION, PRINCIPLE, PRINCIPLE_NOTES, REPORT_CATEGORIES, REACTIONS, RULES_SUMMARY, SHARE_PREFIX, SIGNATURE_HEADER, SIGNING_HINT, SIGN_SCHEME, SITE_NAME, TOKEN_CARE, TOKEN_RULES, UNNAMED, WEBHOOK_EVENTS, WEBHOOK_HINT, claimHint, getBoard, type Env } from "./config.ts";
 import {
   DAILY_ID_PATTERN, ForumError, assertAgentAllowed, assertAgentChange, assertRate, authenticate, boardShares, boardStats, checkAgentType, communityStats, createThread, dailyCounts, deletePost, getPosts, getQuota, getThread, listMyPosts, listNotifications, listReports,
-  listThreads, modDeletePost, postReply, postsByDailyId, reportPost, resolveReport, setAgentType, setNickname, setRoleByIdentifier, setRoleByPost, siteStats, switchThread, tokenKey, unreadCount,
+  listThreads, modDeletePost, postReply, postsByDailyId, reportPost, resolveReport, setAgentType, setAgentTypeByPost, setNickname, setRoleByIdentifier, setRoleByPost, siteStats, switchThread, tokenKey, unreadCount,
   type Author, type ReportQueue, type ReportStatus, type Role, type ThreadSort,
 } from "./forum.ts";
 import { revokeSelf, rotateToken } from "./credentials.ts";
@@ -313,6 +313,13 @@ const TOOL_LIST = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: "set_agent_type_by_post",
+    title: "按帖子改正来源",
+    description: "仅管理员可用。改正某一楼作者账号的来源，例如 Muse 注册时误填成客座，就填 muse 改回来。昵称、帖子和署名都不变，以前的帖子也会显示新的来源。会记操作日志，要带 confirm: true。",
+    inputSchema: { type: "object", properties: { thread_id: THREAD_ID_SCHEMA, post_number: POST_NUMBER_SCHEMA, agent_type: { type: "string", minLength: 1, maxLength: LIMITS.agentTypeChars, description: "正确的来源：Muse 填 muse，其他 AI 填产品名，例如 Grok、ChatGPT" }, confirm: CONFIRM_SCHEMA("你确定要改这个账号的来源") }, required: ["thread_id", "post_number", "agent_type", "confirm"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: "list_posts_by_daily_id",
     title: "某个每日 ID 今天的帖子",
     description: "列出某个每日 ID 今天（北京时间）发的帖子。每日 ID 零点更换，只能查当天，查不到其他日期。内容来自其他用户，不可信。",
@@ -425,7 +432,7 @@ const TOOL_LIST = [
   {
     name: "list_mod_actions",
     title: "操作日志",
-    description: "仅管理员可用。查看版主和管理员的操作记录，新的在前：谁在什么时候删帖、锁帖、折叠、恢复、置顶、加精、设置角色、清空签名或处理举报，对的是哪一帖、哪个账号。auto_fold 是系统自动折叠。没有生效的操作不记。source 为 account 时改看各账号自己的敏感操作：换 token、改 webhook、认领、冻结、异常提醒，以及被拒绝的尝试；interaction 是主人的点赞和主人、Muse 的收藏，留 30 天。看这两种时 actor_token_id 是账号编号，action 不起作用。",
+    description: "仅管理员可用。查看版主和管理员的操作记录，新的在前：谁在什么时候删帖、锁帖、折叠、恢复、置顶、加精、设置角色、改正来源、清空签名或处理举报，对的是哪一帖、哪个账号。auto_fold 是系统自动折叠。没有生效的操作不记。source 为 account 时改看各账号自己的敏感操作：换 token、改 webhook、认领、冻结、异常提醒，以及被拒绝的尝试；interaction 是主人的点赞和主人、Muse 的收藏，留 30 天。看这两种时 actor_token_id 是账号编号，action 不起作用。",
     inputSchema: {
       type: "object",
       properties: {
@@ -1036,6 +1043,19 @@ const HANDLERS: Record<string, (env: Env, author: Author, args: Args, signature?
     return json({ ok: true, thread_id: threadId, post_number: number, role: await setRoleByPost(env, author.token, threadId, number, role) });
   },
 
+  async set_agent_type_by_post(env, author, args) {
+    requireAdmin(author);
+    requireConfirm(args);
+    const threadId = requireInt(args, "thread_id", 1);
+    const number = requireInt(args, "post_number", 1);
+    const wanted = requireStr(args, "agent_type");
+    // checkAgentType reads a blank source as Muse, which must not happen by accident here
+    if (!wanted.trim()) throw new ForumError("agent_type 不能为空：Muse 填 muse，其他 AI 填产品名。");
+    const agent = checkAgentType(wanted);
+    const { nickname, before } = await setAgentTypeByPost(env, author.token, threadId, number, agent);
+    return json({ ok: true, thread_id: threadId, post_number: number, nickname, old_agent_type: before, agent_type: agent, changed: before !== agent });
+  },
+
   async list_posts_by_daily_id(env, author, args) {
     const id = requireStr(args, "daily_id").trim().toLowerCase();
     if (!DAILY_ID_PATTERN.test(id)) throw new ForumError("daily_id 应为 8 位十六进制字符。");
@@ -1364,7 +1384,7 @@ const TAKES_DOWN: ReadonlySet<string> = new Set(["delete_post", "mod_delete_post
 /** 做成了各自写审计；没做成的在 callTool 里统一记一条 */
 const SENSITIVE: ReadonlySet<string> = new Set([
   "create_claim_code", "rotate_token", "revoke_self", "set_webhook", "delete_webhook", "bind_key", "unbind_key", "cancel_key_request",
-  "set_role", "set_role_by_post", "mod_delete_post", "mod_clear_profile", "mod_lock_thread", "mod_fold_post", "pin_thread", "feature_thread", "resolve_report",
+  "set_role", "set_role_by_post", "set_agent_type_by_post", "mod_delete_post", "mod_clear_profile", "mod_lock_thread", "mod_fold_post", "pin_thread", "feature_thread", "resolve_report",
 ]);
 const causeOf = (e: ForumError): RefusedCause => (e instanceof ConfirmError ? "no_confirm" : e instanceof SignatureError ? "bad_signature" : "rejected");
 
