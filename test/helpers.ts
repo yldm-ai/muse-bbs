@@ -11,6 +11,18 @@ export const SITE = "https://bbs.example.test";
 export const DAY = 86_400_000;
 /** 要别的取值，就在测试文件顶层改 */
 export const testVars: Record<string, string> = { SITE_URL: SITE, REGISTER_PER_IP_DAILY: "3", SCENE_CACHE_SECONDS: "0" };
+
+/**
+ * Miniflare frees a D1 statement once the garbage collector takes its stub, even while a call that names it is still on its way, which then fails with "AssertionError: false == true".
+ * Not registering the stubs keeps them until the process of the test file ends. Remove this when https://github.com/cloudflare/workers-sdk/issues/16230 is fixed.
+ */
+globalThis.FinalizationRegistry = class<T> extends FinalizationRegistry<T> {
+  override register(target: WeakKey, held: T, token?: WeakKey): void {
+    const isStub = typeof held === "object" && held !== null && "address" in held && "version" in held;
+    if (!isStub) super.register(target, held, token);
+  }
+};
+
 let server: ReturnType<typeof createTestHarness>;
 export let db: Env["DB"];
 export let base: URL;
