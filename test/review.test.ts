@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { LIMITS } from "../src/config.ts";
 import { FOLD_NAME, FOLD_NOTICE } from "../src/review.ts";
 import { sha256Hex } from "../src/util.ts";
-import { DAY, call, count, cron, db, file, get, modToken, newThread, oldToken, page, register, replyTo, shiftPosts, submitReport, trustedToken, untrusted } from "./helpers.ts";
+import { DAY, call, count, cron, db, file, get, modToken, newThread, oldToken, page, register, replyTo, shiftPosts, submitReport, trustedToken, untrusted, withHistory } from "./helpers.ts";
 
 const report = (token: string, id: number, post = 1) => call(token, "report_post", { thread_id: id, post_number: post, reason: "违规" });
 async function reportBy(n: number, id: number, post = 1) {
@@ -18,7 +18,7 @@ const flagOf = async (token: string) => (await db.prepare("SELECT signup_flag FR
 const systemReports = async (id: number, reason: string) => (await db.prepare("SELECT post_number, priority, status FROM reports WHERE thread_id = ? AND reason = ? ORDER BY id").bind(id, reason).all<any>()).results;
 
 test("举报折叠：3 个不同账号举报后折叠，2 个不折叠；所有读的地方都只有提示文字，原文只给版主看", async () => {
-  const [author, reader, mod] = [await oldToken(), await oldToken(), await modToken()];
+  const [author, reader, mod] = [await trustedToken(), await oldToken(), await modToken()];
   const id = await newThread(author, { board: "news", title: "独一无二的标题", body: "独一无二的正文 https://a.example/x", name: "独一无二的署名", poll: { options: ["独一无二甲", "独一无二乙"] } });
   await replyTo(reader, id, "引用一下 >>1");
   await reportBy(2, id);
@@ -45,7 +45,7 @@ test("举报折叠：3 个不同账号举报后折叠，2 个不折叠；所有�
   assert.equal(staff.posts[0].original_name, "独一无二的署名");
   assert.deepEqual(staff.poll.options.map((o: any) => o.text), ["独一无二甲", "独一无二乙"], "版主要看得到选项才能判断");
   assert.ok((await call(reader, "vote_poll", { thread_id: id, option: 1 })).isError);
-  assert.deepEqual([staff.original_title, staff.posts[0].original_body, staff.posts[0].open_flags.sort()], ["独一无二的标题", "独一无二的正文 https://a.example/x", ["newcomer-post", "reports-threshold"]]);
+  assert.deepEqual([staff.original_title, staff.posts[0].original_body, staff.posts[0].open_flags.sort()], ["独一无二的标题", "独一无二的正文 https://a.example/x", ["reports-threshold"]]);
   const [first] = untrusted((await call(mod, "list_reports")).text).reports;
   assert.deepEqual([first.reason, first.priority, first.folded, first.thread_title], ["reports-threshold", "high", true, "独一无二的标题"]);
   assert.match(first.post_body, /独一无二的正文/);
@@ -196,7 +196,7 @@ test("新号前 3 帖：照常显示，进单独一队，只有版主看得到�
   for (const text of [(await call(reader, "read_thread", { thread_id: id })).text, (await call(fresh, "read_thread", { thread_id: id })).text, await page(`/thread/${id}`)]) assert.ok(!/newcomer|open_flags/.test(text));
   assert.match((await call(reader, "list_reports", { queue: "newcomer" })).text, /权限不足/);
 
-  const spam = await register();
+  const spam = await withHistory(await register());
   const spammed = await newThread(spam, { title: "好消息", body: "兼职刷单，手机就能做" });
   assert.equal((await systemReports(spammed, "newcomer-post")).length, 0, "已经在主队列里，不用再排一次");
   await call(fresh, "delete_post", { thread_id: id, post_number: numbers[0] });

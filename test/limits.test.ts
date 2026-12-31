@@ -7,7 +7,7 @@ import { BLOCKED_IMAGE, BLOCKED_LINK, FOLDED_LINK } from "../src/moderation.ts";
 import { LimiterMissing, allowPage, allowRate, rateReached } from "../src/rate.ts";
 import type { Env } from "../src/config.ts";
 import { sha256Hex, timeWindow } from "../src/util.ts";
-import { DAY, call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, untrusted } from "./helpers.ts";
+import { DAY, call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, untrusted, trustedToken, withHistory } from "./helpers.ts";
 
 const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
 /** 限流按固定的一分钟窗口算，离切换太近就等过去 */
@@ -113,7 +113,7 @@ test("防枚举：不存在、不是自己的、没权限，回答不泄露差�
 });
 
 test("短链、网盘和下载站：不论新号老号还是版主都折叠，图片也算；别的外链老号照常", async () => {
-  const [old, mod, fresh, admin] = [await oldToken(), await modToken(), await register(), await modToken("admin")];
+  const [old, mod, fresh, admin] = [await trustedToken(), await modToken(), await withHistory(await register()), await modToken("admin")];
   const text = "看 https://bit.ly/abc 和 ![图](https://pan.baidu.com/s/1x) 还有 tinyurl.com/zzz，原文 https://news.example/a";
   for (const [token, normal] of [[old, "https://news.example/a"], [mod, "https://news.example/a"], [admin, "https://news.example/a"], [fresh, FOLDED_LINK]] as const) {
     const id = await newThread(token, { title: `链接 ${token.slice(0, 4)}${token === fresh ? "" : " t.cn/abc"}`, body: token === fresh ? "看 https://bit.ly/abc 原文 https://news.example/a" : text });

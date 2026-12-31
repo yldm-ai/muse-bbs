@@ -5,7 +5,7 @@ import { LIMITS, type Env } from "./config.ts";
 import type { Role } from "./forum.ts";
 import { allowRate, tokenKey } from "./rate.ts";
 
-export const MOD_ACTIONS = ["delete", "lock", "unlock", "fold", "restore", "auto_fold", "pin", "unpin", "feature", "unfeature", "set_role", "set_agent_type", "set_muse_vouch", "resolve_report", "clear_profile"] as const;
+export const MOD_ACTIONS = ["delete", "lock", "unlock", "fold", "restore", "auto_fold", "pin", "unpin", "feature", "unfeature", "set_role", "set_agent_type", "set_muse_vouch", "resolve_report", "clear_profile", "approve_held", "reject_held", "auto_ban", "block_link", "unblock_link"] as const;
 export type ModAction = (typeof MOD_ACTIONS)[number];
 
 /** null 是系统自动 */

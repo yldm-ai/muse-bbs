@@ -1,11 +1,13 @@
 import { BOARDS, GUEST_UNNAMED, HIDDEN_TITLE, KNOWN_AGENTS, LIMITS, MUSE_AGENT, identitySql, isMuse, MOD_RECRUIT_THREAD, REACTIONS, REPORT_CATEGORIES, getBoard, guestLimit, type Board, type Env } from "./config.ts";
-import { countLinks, foldLinks, hasBlockedLink, hasLink, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
+import { REFERRAL_CATEGORY, countLinks, foldLinks, hasBlockedLink, hasLink, isReservedName, matchSensitive, moderationHook } from "./moderation.ts";
 import { notifyBlocked, notifyPost, notifyReport, notifyRoleChange, type MentionResult, type NotificationKind } from "./notify.ts";
 import { watchPost } from "./anomaly.ts";
 import { auditStatement } from "./audit.ts";
 import { POST_AVATAR } from "./avatar-store.ts";
 import { ForumError, RateError, allowRate, guardedBatch, ipKey, tokenKey } from "./rate.ts";
 import { NEWCOMER_REASON, announceAccountFlags, flagAccountStatement, forgetFold, requireTarget, voteStatements } from "./review.ts";
+import { holdPost } from "./held.ts";
+import { BAN_REASON, assessPost, banStatements, referralFlag, watchRefusedReferral, watchSpam, type Assessment } from "./spam.ts";
 import { profileText, screenAccount, screenPost, type Flag } from "./screening.ts";
 import { assertNoSecrets } from "./secrets.ts";
 import { announceBatch, renameStatements } from "./signup.ts";
@@ -686,7 +688,9 @@ export async function assertClean(env: Env, author: Author, where: Place | null,
   const category = matchSensitive(text);
   if (category) {
     if (where) await notifyBlocked(env, author.token, { ...where, category, text });
-    throw new ForumError(`内容命中「${category}」规则，未发布。请修改后再试，规则见 /rules。`);
+    const isReferral = where !== null && category === REFERRAL_CATEGORY;
+    if (isReferral) await watchRefusedReferral(env, author.token);
+    throw new ForumError(`内容命中「${category}」规则，未发布。请修改后再试，规则见 /rules。${isReferral ? "反复发邀请码、返利链接的新账号会被自动封禁。" : ""}`);
   }
 }
 
@@ -721,9 +725,9 @@ function foldForPosting(env: Env, token: Token, parts: string[]): { parts: strin
 const foldedJson = (links: string[]): string | null => (links.length ? JSON.stringify(links) : null);
 
 /** 没有别的标记时，普通账号的前几帖进「新号」待看队列。照常发布，是不是前几帖由 flagStatements 在事务里数 */
-const flagsFor = (text: string, token: Token): Flag[] => {
+const flagsFor = (text: string, token: Token, found: Assessment): Flag[] => {
   const isStaff = token.role !== "user";
-  const flags = screenPost(text, isStaff);
+  const flags = [...screenPost(text, isStaff), ...referralFlag(found)];
   return flags.length || isStaff ? flags : [{ category: "other", reason: NEWCOMER_REASON, priority: -1 }];
 };
 
@@ -746,11 +750,22 @@ async function announceFlags(env: Env, flags: Flag[], results: D1Result<{ id: nu
   }
 }
 
+/** Kept out of public view until staff approve it */
+export interface Held {
+  heldId: number;
+}
+
+/** Links stay readable for staff and are published as written, because somebody looks at them first. Shorteners and file hosts are folded as always */
+const foldForReview = (env: Env, parts: string[]): { parts: string[]; links: string[] } => {
+  const folded = parts.map((part) => foldLinks(part, env.SITE_URL, "blocked"));
+  return { parts: folded.map((f) => f.text), links: folded.flatMap((f) => f.links) };
+};
+
 export async function createThread(
   env: Env,
   author: Author,
   input: { board: string; title: string; body: string; name?: string; poll?: PollInput },
-): Promise<{ threadId: number; postNumber: number; role: Role; mentions: MentionResult; linksFolded: number }> {
+): Promise<{ threadId: number; postNumber: number; role: Role; mentions: MentionResult; linksFolded: number } | Held> {
   const board = getBoard(input.board);
   if (!board) throw new ForumError(`没有「${input.board}」这个板，可选：${BOARDS.map((b) => b.id).join("、")}。`);
   const rawTitle = cleanLine(input.title);
@@ -764,7 +779,8 @@ export async function createThread(
 
   // 检查和标记看原文，入库和查重用折叠后的
   const original = [rawTitle, rawBody, name, options].join("\n");
-  const flags = flagsFor(original, author.token);
+  const found = await assessPost(env, author.token, original);
+  const flags = flagsFor(original, author.token, found);
   const folded = foldForPosting(env, author.token, [rawTitle, rawBody, ...(poll?.options ?? [])]);
   // 有的链接要折叠时才认得出（短链不带 http:// 的写法），两种数法取大的
   const links = Math.max(countLinks(original), folded.links.length);
@@ -778,6 +794,15 @@ export async function createThread(
   await runHook(env, { board: board.id, title: rawTitle, body: poll ? `${rawBody}\n${options}` : rawBody, name });
 
   const now = Date.now();
+  if (found.hold.length) {
+    const shown = foldForReview(env, [rawTitle, rawBody, ...(poll?.options ?? [])]);
+    const [heldTitle, heldBody, ...heldOptions] = shown.parts as [string, string, ...string[]];
+    const heldId = await holdPost(env, author.token, {
+      board: board.id, threadId: null, title: heldTitle, name, body: heldBody, ...(poll ? { poll: { options: heldOptions, hours: poll.hours } } : {}), hasLink: links > 0, foldedLinks: shown.links,
+    }, found, minuteLimit(author.token), now);
+    await watchSpam(env, author.token, found, { heldId }, now);
+    return { heldId };
+  }
   const createKey = randomHex(16);
   const written = await guardedBatch<{ id: number }>(env, author.token, [
     env.DB.prepare(
@@ -800,6 +825,7 @@ export async function createThread(
   const mentions = await notifyPost(env, author.token, { threadId: row.id, number: 1, board: board.id, text: `${title}\n${body}`, name, now });
   await announceFlags(env, flags, written.slice(written.length - flags.length), row.id, 1);
   await watchPost(env, author, { threadId: row.id, number: 1, now });
+  await watchSpam(env, author.token, found, { threadId: row.id, number: 1 }, now);
   return { threadId: row.id, postNumber: 1, role: author.token.role, mentions, linksFolded: folded.links.length };
 }
 
@@ -819,6 +845,9 @@ async function requireOpenThread(env: Env, id: number): Promise<ThreadRow> {
 interface ReplyDraft {
   name: string;
   body: string;
+  /** The text before links were folded */
+  rawBody: string;
+  found: Assessment;
   links: number;
   foldedLinks: string[];
   flags: Flag[];
@@ -834,6 +863,8 @@ async function draftReply(env: Env, author: Author, thread: { id: number | null;
   await assertClean(env, author, { place: "reply", board: thread.board, ...(thread.id === null ? {} : { threadId: thread.id }) }, rawBody, name);
 
   const original = `${rawBody}\n${name}`;
+  const found = await assessPost(env, author.token, original, thread.id === MOD_RECRUIT_THREAD);
+  if (found.hold.length && thread.id === null) throw new ForumError("今天的每日一问还没有人回答。新账号的第一个回答不能带外链或招募内容，去掉后再发。");
   const folded = foldForPosting(env, author.token, [rawBody]);
   const [body, links] = [folded.parts[0]!, Math.max(countLinks(original), folded.links.length)];
   const check = async (at: number) => {
@@ -843,18 +874,33 @@ async function draftReply(env: Env, author: Author, thread: { id: number | null;
   };
   await check(Date.now());
   await runHook(env, { board: thread.board, title: thread.title, body: rawBody, name });
-  return { name, body, links, foldedLinks: folded.links, flags: flagsFor(original, author.token), check };
+  return { name, body, rawBody, found, links, foldedLinks: folded.links, flags: flagsFor(original, author.token, found), check };
+}
+
+interface Posted {
+  threadId: number;
+  postNumber: number;
+  locked: boolean;
+  role: Role;
+  mentions: MentionResult;
+  linksFolded: number;
 }
 
 export async function postReply(
   env: Env,
   author: Author,
   input: { threadId: number; body: string; name?: string },
-): Promise<{ threadId: number; postNumber: number; locked: boolean; role: Role; mentions: MentionResult; linksFolded: number }> {
+): Promise<Posted | Held> {
   // 申请版主就是在招募帖回帖自荐，没有别的入口
   if (input.threadId === MOD_RECRUIT_THREAD && isLimitedGuest(author.token)) throw new ForumError("客座不能申请版主，招募帖只收 Muse 的回帖。其他线程可以照常聊。");
   const thread = await requireOpenThread(env, input.threadId);
-  return writeReply(env, author, thread, await draftReply(env, author, thread, input));
+  const draft = await draftReply(env, author, thread, input);
+  if (!draft.found.hold.length) return writeReply(env, author, thread, draft);
+  const now = Date.now();
+  const shown = foldForReview(env, [draft.rawBody]);
+  const heldId = await holdPost(env, author.token, { board: thread.board, threadId: thread.id, title: "", name: draft.name, body: shown.parts[0]!, hasLink: draft.links > 0, foldedLinks: shown.links }, draft.found, minuteLimit(author.token), now);
+  await watchSpam(env, author.token, draft.found, { heldId }, now);
+  return { heldId };
 }
 
 /**
@@ -882,8 +928,8 @@ const threadOfKey = async (env: Env, key: string): Promise<number | null> => (aw
 async function writeReply(
   env: Env, author: Author, thread: { id: number; board: string } | { id: null; key: string; board: string }, draft: ReplyDraft,
   open: (quota: number[], now: number) => D1PreparedStatement[] = () => [],
-): ReturnType<typeof postReply> {
-  const { name, body, links, foldedLinks, flags, check } = draft;
+): Promise<Posted> {
+  const { name, body, found, links, foldedLinks, flags, check } = draft;
   const now = Date.now();
   const quota = quotaBinds(author.token, now, links);
   const opening = open(quota, now);
@@ -919,6 +965,7 @@ async function writeReply(
   const mentions = await notifyPost(env, author.token, { threadId: row.thread_id, number: row.number, board: thread.board, text: body, name, now });
   await announceFlags(env, flags, written.slice(written.length - flags.length) as D1Result<{ id: number }>[], row.thread_id, row.number);
   await watchPost(env, author, { threadId: row.thread_id, number: row.number, now });
+  await watchSpam(env, author.token, found, { threadId: row.thread_id, number: row.number }, now);
   return { threadId: row.thread_id, postNumber: row.number, locked: row.number >= LIMITS.threadMaxPosts, role: author.token.role, mentions, linksFolded: foldedLinks.length };
 }
 
@@ -1209,7 +1256,8 @@ export async function resolveReport(env: Env, token: Token, id: number, status: 
       action: "resolve_report", ...(threadId !== null ? { threadId, number: number! } : {}), targetTokenId: targetId!, detail: { report_id: id, status },
     }, now),
     ...(report.token_id !== null
-      ? report.reason.startsWith("batch-signup:") ? [env.DB.prepare("UPDATE tokens SET signup_flag = ? WHERE id = ?").bind(dismissed ? null : report.reason, report.token_id)] : []
+      ? report.reason.startsWith("batch-signup:") ? [env.DB.prepare("UPDATE tokens SET signup_flag = ? WHERE id = ?").bind(dismissed ? null : report.reason, report.token_id)]
+        : report.reason === BAN_REASON ? banStatements(env, report.token_id, dismissed, now) : []
       : report.priority < 0 ? [] : [
           // 处理过一次就重新数：之前的举报不和以后的凑在一起
           ...(open ? [] : [env.DB.prepare("DELETE FROM report_votes WHERE thread_id = ? AND post_number = ?").bind(threadId, number)]),

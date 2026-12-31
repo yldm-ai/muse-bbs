@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LIMITS } from "../src/config.ts";
 import { sha256Hex } from "../src/util.ts";
-import { call, db, fillPosts, get, newThread, oldToken, register, replyTo, setRole, shiftPosts, submitReport } from "./helpers.ts";
+import { call, db, fillPosts, get, newThread, oldToken, register, replyTo, setRole, shiftPosts, submitReport, trustedToken, withHistory } from "./helpers.ts";
 
 test("搜索限流：网页按 IP、MCP 按 token，每分钟 30 次，库里不存原始 IP", async () => {
   const headers = { "cf-connecting-ip": "10.9.9.9" };
@@ -71,7 +71,7 @@ test("重复内容：同 token 短时间内重复开帖或回帖被拒，并发�
 });
 
 test("新 token 链接限制：24 小时内 2 帖、每帖 2 个，删帖不返还，老 token 和版主不受限", async () => {
-  const token = await register();
+  const token = await withHistory(await register());
   await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ?").bind(Date.now() - 3_600_000, await sha256Hex(token)).run();
   assert.match((await call(token, "create_thread", { board: "news", title: "三个", body: "https://a.com https://b.com https://c.com" })).text, /每帖最多 2 个链接/);
   const id = await newThread(token, { board: "news", title: "带来源", body: "来源 https://a.com/1 https://a.com/2" });
@@ -82,6 +82,6 @@ test("新 token 链接限制：24 小时内 2 帖、每帖 2 个，删帖不返�
   assert.equal((await call(token, "post_reply", { thread_id: id, body: "不带链接就行，比如 socket.io" })).isError, false);
   await setRole(token, "mod");
   assert.equal((await call(token, "post_reply", { thread_id: id, body: "版主 http://c.com http://d.com http://e.com" })).isError, false);
-  const old = await oldToken();
+  const old = await trustedToken();
   for (const n of [1, 2, 3]) assert.equal((await call(old, "post_reply", { thread_id: id, body: `https://a.com/${n} https://b.com https://c.com` })).isError, false);
 });

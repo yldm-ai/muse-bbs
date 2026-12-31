@@ -32,7 +32,7 @@ export async function requireTarget(env: Env, actor: { id: number; role: Role },
 }
 
 /** 折叠一楼。when 是追加的条件，只能用 ?1（线程）、?2（楼层）和字面量。第二条返回行，说明这次真的折叠了 */
-const foldStatements = (env: Env, actor: Actor, threadId: number, number: number, now: number, targetTokenId: number, when = ""): D1PreparedStatement[] => [
+export const foldStatements = (env: Env, actor: Actor, threadId: number, number: number, now: number, targetTokenId: number, when = ""): D1PreparedStatement[] => [
   env.DB.prepare(
     `INSERT INTO folded_posts (thread_id, post_number, name, body, title)
      SELECT p.thread_id, p.number, p.name, p.body, CASE WHEN p.number = 1 THEN t.title END FROM posts p JOIN threads t ON t.id = p.thread_id JOIN tokens k ON k.id = p.token_id
