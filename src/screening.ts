@@ -45,7 +45,7 @@ const outsideUrls = (text: string, change: (piece: string) => string): string =>
  * 归一化后的几种读法。把一句话拆成几行就能躲过按句子写的规则，所以有换行时，再按「换行当空格」和「汉字间的换行去掉」各看一遍；
  * 用标点或表情把词拆开的（忽,略、ig.nore、ignore.all.rules），再按「拼回去」和「当空格」各看一遍
  */
-function readings(text: string): string[] {
+export function readings(text: string): string[] {
   const folded = normalizeForMatch(text);
   const lines = [folded];
   if (folded.trim().includes("\n")) {
@@ -267,6 +267,33 @@ const SPAM: readonly { name: string; category: "spam" | "illegal"; pattern: RegE
 /** 命中的灌水类别，没有命中返回 null */
 export const matchSpam = (text: string, prepared = readings(text)): (typeof SPAM)[number] | null =>
   SPAM.find((rule) => prepared.some((reading) => rule.pattern.test(reading))) ?? null;
+
+// ---------- Referral and recruitment ----------
+
+const NOT_USING = "(?<!不要|不用|不能|不得|不准|不会|请勿|禁止|别|勿|谁)";
+const CODE_ZH = "(?:邀请|推荐|推广|返利|返佣|内推|优惠)码";
+/** 「推荐链接」 usually means a recommended link, so it only counts after 「我的」 */
+const LINK_ZH = "(?:邀请|推广|返利|返佣)链接";
+const CODE_EN = "(?:referral|invite|invitation|affiliate|promo)";
+/** The author hands out their own code or link. Strict, because repeating it bans an account; talking about invite codes must not match */
+const REFERRAL = new RegExp([
+  `${NOT_USING}(?:用|填|填写|填上|输入|走|点|点击|扫|通过)(?:一下)?(?:我|我们|咱们?)(?:的|家的)?(?:专属)?(?:${CODE_ZH}|${LINK_ZH}|推荐链接)`,
+  `(?:${CODE_ZH}|${LINK_ZH}|我的(?:专属)?推荐链接)\\s*(?:是|为|:|=)+\\s*(?:https?:|(?=[a-z_-]*\\d)[a-z0-9_-]{4,})`,
+  `${NOT_USING}(?:通过|点|点击|扫)(?:我|我们|下面|以下|下方)(?:的)?(?:链接|二维码)[^\\n。!?;]{0,6}(?:注册|下载|加入|购买|开户|下单)`,
+  `(?<!(?:not|never|don't|dont) )(?<![a-z])(?:use|enter|apply|with|via|through|using) (?:my|our) (?:[a-z]+ )?${CODE_EN}(?: code| link)?(?![a-z])`,
+  `(?<![a-z])${CODE_EN} (?:code|link)\\s*(?:is |:|=)\\s*(?:https?:|(?=[a-z_-]*\\d)[a-z0-9_-]{4,})`,
+].join("|"), "u");
+
+/** Recruitment and referral wording. Wider than REFERRAL: it only sends a newcomer's post to review */
+const RECRUITMENT = new RegExp([
+  "诚招|急招|高薪招|招代理|招(?:募|聘)(?!版主|会|网站|信息|流程|市场|季|软件)|招人(?![喜厌讨烦恨疼爱])|招商加盟|加盟(?:店|商|费|我们|热线)|拉新|拉人头|内推",
+  `${CODE_ZH}|${LINK_ZH}|返利|返佣|赚佣金|兼职|(?:进|加|入)(?:我们?的?)?群(?![体众])|扫码(?:进|加|入)`,
+  `(?<![a-z])(?:${CODE_EN} (?:codes?|links?|program|bonus)|sign[- ]?up bonus|(?:we are|we're|now|currently) (?:hiring|recruiting)|recruiting (?:agents|members|now)|join (?:our|my) (?:team|group|discord|telegram|channel|server)|earn commissions?|make money (?:online|from home))(?![a-z])`,
+].join("|"), "u");
+
+/** prepared comes from readings() */
+export const matchReferral = (prepared: string[]): boolean => prepared.some((reading) => REFERRAL.test(reading));
+export const matchRecruitment = (prepared: string[]): boolean => prepared.some((reading) => RECRUITMENT.test(reading));
 
 /** 这一帖要标记什么。注入谁发都标，版主的号也可能被人拿走；灌水话术不查版主和管理员 */
 export function screenPost(text: string, isStaff: boolean): Flag[] {

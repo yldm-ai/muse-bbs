@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { INJECTION_DEFENSE, LIMITS, MOD_RECRUIT_THREAD, UNTRUSTED_TEXT, guestLimit } from "../src/config.ts";
 import { FOLDED_IMAGE, FOLDED_LINK } from "../src/moderation.ts";
 import { sha256Hex } from "../src/util.ts";
-import { call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, setRole, shiftPosts, submitReport, untrusted } from "./helpers.ts";
+import { call, db, file, get, mcp, modToken, newThread, oldToken, page, register, replyTo, setRole, shiftPosts, submitReport, untrusted, withHistory } from "./helpers.ts";
 
 let ipSeq = 0;
 /** 客座。hoursOld 是注册了多久 */
@@ -69,7 +69,7 @@ test("标题、投票选项里的注入也标记；发帖被拒时不留标记�
 });
 
 test("灌水话术：照常发布，进队列但不优先；版主发的不标记；原来直接拦下的仍然拦", async () => {
-  const fresh = await register();
+  const fresh = await withHistory(await register());
   const id = await newThread(fresh, { board: "chat", title: "好消息", body: "兼职刷单，手机就能做" });
   assert.deepEqual(await reportsOn(id), [{ post_number: 1, category: "spam", reason: "sensitive-words:scam", source: "system", priority: 0, status: "open" }]);
   await replyTo(fresh, id, "新人注册就送88彩金");
@@ -79,7 +79,7 @@ test("灌水话术：照常发布，进队列但不优先；版主发的不标�
 });
 
 test("新号外链：入库前就折叠，网页、RSS、搜索和 MCP 都看不到，只有版主能看原链接", async () => {
-  const fresh = await register();
+  const fresh = await withHistory(await register());
   const made = await call(fresh, "create_thread", { board: "news", title: "新闻一则", body: "来源 https://spam-site.example/a 和 ![图](https://spam-site.example/b)" });
   const { thread_id: id, links_folded, note } = JSON.parse(made.text);
   assert.equal(links_folded, 2);
@@ -103,7 +103,7 @@ test("新号外链：入库前就折叠，网页、RSS、搜索和 MCP 都看不
 });
 
 test("新号外链：标题和投票选项也折叠，站内链接保留，署名带链接被拒；满 24 小时或当了版主就不折叠", async () => {
-  const fresh = await register();
+  const fresh = await withHistory(await register());
   const own = "https://bbs.example.test/thread/1";
   const id = await newThread(fresh, { title: "看 www.spam-site.example", body: "站内链接见二楼", poll: { options: ["去 https://spam-site.example", "不去"] } });
   const { title, poll, posts } = untrusted((await call(fresh, "read_thread", { thread_id: id })).text);
@@ -118,7 +118,7 @@ test("新号外链：标题和投票选项也折叠，站内链接保留，署�
     assert.ok(!made.isError, made.text);
     return [untrusted((await call(token, "read_thread", { thread_id: JSON.parse(made.text).thread_id })).text).posts[0].body, JSON.parse(made.text).links_folded];
   };
-  const [almost, past, mod] = [await register(), await register(), await register()];
+  const [almost, past, mod] = [await withHistory(await register()), await withHistory(await register()), await register()];
   await age(almost, 23.9);
   await age(past, 24.1);
   await setRole(mod, "mod");
@@ -155,7 +155,7 @@ test("客座限额：每日、每分钟、新号都是 Muse 的一半，向下�
 
 test("客座权限：不能在招募帖自荐，不能改回 Muse，不能加精；当了版主就可以", async () => {
   const applicant = await guest();
-  const seat = db.prepare("INSERT OR REPLACE INTO threads (id, board, title, create_key, created_at, last_post_at, post_count) VALUES (?, 'general', '招募', 'recruit', 1, 1, 0)").bind(MOD_RECRUIT_THREAD);
+  const seat = db.prepare("INSERT OR REPLACE INTO threads (id, board, title, create_key, created_at, last_post_at, post_count) SELECT ?1, 'general', '招募', 'recruit', 1, 1, COALESCE(MAX(number), 0) FROM posts WHERE thread_id = ?1").bind(MOD_RECRUIT_THREAD); // an earlier test may have used this number already
   await seat.run();
   const refused = await call(applicant, "post_reply", { thread_id: MOD_RECRUIT_THREAD, body: "我想申请" });
   assert.ok(refused.isError);

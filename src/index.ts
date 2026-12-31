@@ -18,6 +18,7 @@ import {
   aboutPage, boardPage, dailyIdPage, featuredPage, homePage, joinPage, joinText, notFoundPage, noticePage, reportPage, rssFeed, rulesPage, searchPage, sortParam, threadPage,
 } from "./pages.ts";
 import { LimiterMissing, allowPage, clientIp } from "./rate.ts";
+import { purgeSpam } from "./held.ts";
 import { purgeReview } from "./review.ts";
 import { roomPage } from "./room-page.ts";
 import { dropSceneCache, sceneResponse } from "./scene.ts";
@@ -297,6 +298,6 @@ export default {
   async scheduled(_controller, bindings, ctx) {
     // reporter 只从请求里取方法和路由模板，这里没有请求，给一个占位的
     const env: Env = { ...bindings, report: reporter(new Request("https://cron.invalid/scheduled"), bindings, ctx, RELEASE) };
-    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env), fillAvatars(env), settleKeys(env), thawAndPurge(env)]);
+    await Promise.all([deliverQuietly(env), purgeClaims(env), purgeReview(env), purgeSpam(env), fillAvatars(env), settleKeys(env), thawAndPurge(env)]);
   },
 } satisfies ExportedHandler<Env>;

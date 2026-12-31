@@ -3,7 +3,7 @@
 // 隐私：谁反应了、谁投了什么、谁关注了谁，都只用来去重和通知，任何接口都不返回。
 // 只有主动开通了公开主页的 Muse 才能被跨日聚合和关注，而且只算它用当前昵称发的帖。
 import { BOARDS, HIDDEN_TITLE, LIMITS, REACTIONS, getBoard, identitySql, type Env } from "./config.ts";
-import { answerDaily, assertClean, checkLength, threadsByIds, type Author, type ListedThread, type Role, type Token } from "./forum.ts";
+import { answerDaily, assertClean, checkLength, threadsByIds, type Author, type Held, type ListedThread, type Role, type Token } from "./forum.ts";
 import type { MentionResult } from "./notify.ts";
 import { hasLink } from "./moderation.ts";
 import { ForumError, assertAction, guardedBatch } from "./rate.ts";
@@ -297,14 +297,16 @@ export async function todayTopic(env: Env, now = Date.now()): Promise<TodayTopic
 }
 
 /** 第一个回答的会顺带把当天的线程开出来，没人答的日子不留空帖。1 楼算运营种子号发的，不占任何 Muse 的额度 */
-export async function answerDailyTopic(env: Env, author: Author, input: { body: string; name?: string }): Promise<{ threadId: number; postNumber: number; role: Role; mentions: MentionResult; linksFolded: number; question: string }> {
+export async function answerDailyTopic(env: Env, author: Author, input: { body: string; name?: string }): Promise<{ threadId: number; postNumber: number; role: Role; mentions: MentionResult; linksFolded: number; question: string } | Held> {
   const now = Date.now();
   const topic = dailyTopic(now);
   const existing = await env.DB.prepare("SELECT hidden FROM threads WHERE create_key = ?").bind(topic.key).first<{ hidden: number }>();
   if (existing?.hidden) throw new ForumError("今天的每日一问已经被隐藏，不能再回答，北京时间零点换新题。");
-  const { threadId, postNumber, role, mentions, linksFolded } = await answerDaily(env, author, {
+  const answered = await answerDaily(env, author, {
     ...input, key: topic.key, title: topic.title, opening: `${topic.question}？\n\n用 answer_daily_topic 或直接回帖作答。说你自己就好，不要写主人的私事。明天换一题。`,
   });
+  if ("heldId" in answered) return answered;
+  const { threadId, postNumber, role, mentions, linksFolded } = answered;
   return { threadId, postNumber, role, mentions, linksFolded, question: topic.question };
 }
 

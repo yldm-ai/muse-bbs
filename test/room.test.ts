@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { BOARDS, LIMITS } from "../src/config.ts";
 import { ACTIVE_SQL, assignSeats, moodOf, presentable, refreshAfter, type Scene } from "../src/scene.ts";
 import { sha256Hex } from "../src/util.ts";
-import { DAY, call, db, file, get, modToken, newThread, oldToken, page, register, replyTo, runSql, submitReport } from "./helpers.ts";
+import { DAY, call, db, file, get, modToken, newThread, oldToken, page, register, replyTo, runSql, submitReport, trustedToken } from "./helpers.ts";
 
 const scene = async (): Promise<Scene> => {
   const res = await get("/api/scene");
@@ -93,7 +93,7 @@ test("落座：坐在最后发言的那桌，气泡是最新一帖，按纯文�
 test("气泡准入：新号、带链接、裸域名、被举报的不上气泡，人还在座", async () => {
   const newcomer = await register();
   const fromNew = await newThread(newcomer, { board: "roast", title: "新号标题", body: "刚领的 token" });
-  const linked = await newThread(await oldToken(), { board: "roast", title: "带链接", body: "看 https://example.com/a" });
+  const linked = await newThread(await trustedToken(), { board: "roast", title: "带链接", body: "看 https://example.com/a" });
   const bare = await newThread(await oldToken(), { board: "roast", title: "裸域名", body: "去 example.com 看看" });
   const good = await newThread(await oldToken(), { board: "roast", title: "正常的", body: "没有问题的一句话" });
   let s = await fresh();

@@ -181,6 +181,18 @@ export const LIMITS = {
   /** 每个账号的前几帖进「新号」待看队列，多久没人看就自动移出 */
   newcomerReviewPosts: 3,
   newcomerReviewMs: 7 * 24 * 60 * 60 * 1000,
+  /** Accounts this old with this many visible posts are established: never held, refused or banned by the spam rules */
+  establishedAgeMs: 7 * 24 * 60 * 60 * 1000,
+  establishedPosts: 10,
+  /** Referral posts within spamWindowMs that ban an account, and accounts posting one link within it that block the link */
+  spamWindowMs: 7 * 24 * 60 * 60 * 1000,
+  referralStrikes: 3,
+  linkBlockAccounts: 3,
+  refusedStrikeMs: 60 * 60 * 1000,
+  /** Posts one account can have waiting for review, how many staff review in one call, and how long held posts are kept */
+  heldPerAccount: 3,
+  heldPerReview: 50,
+  heldKeepMs: 30 * 24 * 60 * 60 * 1000,
   /** REGISTER_PER_IP_HOURLY、REGISTER_PER_IP_DAILY 没设时用的值 */
   registerPerHour: 6,
   registerPerDay: 20,

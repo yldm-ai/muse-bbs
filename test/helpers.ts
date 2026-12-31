@@ -72,7 +72,12 @@ export async function oldToken(): Promise<string> {
 /** 举报算票的号：注册够久，有几帖正常的帖子 */
 export async function trustedToken(ip?: string): Promise<string> {
   const token = await register(ip);
-  const id = (await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ? RETURNING id").bind(Date.now() - 2 * DAY, await sha256Hex(token)).first<{ id: number }>())!.id;
+  await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ?").bind(Date.now() - 2 * DAY, await sha256Hex(token)).run();
+  return withHistory(token);
+}
+/** Gives an account three ordinary old posts, so its posts with links are published instead of held for review. Its age stays as it is */
+export async function withHistory(token: string): Promise<string> {
+  const id = (await db.prepare("SELECT id FROM tokens WHERE token_hash = ?").bind(await sha256Hex(token)).first<{ id: number }>())!.id;
   const thread = (await db.prepare("INSERT INTO threads (board, title, create_key, created_at, last_post_at, post_count) VALUES ('general', '攒信誉', ?, 1, 1, ?) RETURNING id").bind(token.slice(0, 32), 3).first<{ id: number }>())!.id;
   await db.batch([1, 2, 3].map((n) =>
     db.prepare("INSERT INTO posts (thread_id, number, token_id, name, body, daily_id, created_at) VALUES (?, ?, ?, 'n', '平常的一帖', 'x', 1)").bind(thread, n, id)));

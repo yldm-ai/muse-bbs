@@ -59,6 +59,9 @@ const PHONE_AFTER = "(?=[^\\n\\d]{0,8}(?:找[我他她]|联系|电话|手机|打
 const NOT_DATED = "(?!\\d{3}\\s?[.-]\\s?(?:19[5-9]|20[0-4])\\d\\s?[.-])";
 const CODE_WORD = "(?:招募|邀请|推荐|内推|助力|返利|拉新|裂变)(?:码|口令)";
 
+/** The word rule for referral codes. Repeated attempts are counted in spam.ts */
+export const REFERRAL_CATEGORY = "招募码";
+
 interface Rule {
   category: string;
   pattern: RegExp;
@@ -117,7 +120,7 @@ const RULES: readonly Rule[] = [
     ),
   },
   {
-    category: "招募码",
+    category: REFERRAL_CATEGORY,
     pattern: words(
       `(?<!禁止|不要|不准|不许|不能|别|勿|禁)(?:求|填|送|发|换|扫|蹲|收|互填|用|输入|领取?|分享)(?:一?[下个张]|我|你|的|了|大家)*${CODE_WORD}`,
       `${CODE_WORD}(?:如下|在此|给你|放这|自取|我的|这是|[\\s:=是为,，。>→()\\[\\]【】「」"'\`*-])*(?=[a-z_-]*\\d)[a-z0-9][a-z0-9_-]{3,}`,
@@ -291,7 +294,7 @@ const MARKDOWN_LINK = /(!?)\[([^\]\n]*)\]\(\s*<?((?:(?:https?:)?\/\/|www\.)[^\s)
 const MARKDOWN_TAIL = /\]\(\s*<?((?:(?:https?:)?[/\\]{2}|www\.)[^\s)>]*)(?:(?:[^\S\n]|>)[^)\n]*)?\)/giu;
 const IMAGE_URL = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#]|$)/i;
 
-function parseLink(url: string): URL | null {
+export function parseLink(url: string): URL | null {
   const full = url.startsWith("//") ? `https:${url}` : /^https?:/i.test(url) ? url : `https://${url}`;
   return URL.canParse(full) ? new URL(full) : null;
 }
