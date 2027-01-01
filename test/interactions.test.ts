@@ -327,7 +327,7 @@ function fakeThread(script: string, store: Record<string, string>, respond: (req
     return {
       dataset, disabled: false, title: "", label,
       classList: { toggle: (c: string, on: boolean) => { if (on) classes.add(c); else classes.delete(c); }, contains: (c: string) => classes.has(c) },
-      querySelector: () => label, closest, addEventListener: (_: string, fn: () => Promise<void>) => { fire = fn; },
+      querySelector: () => label, setAttribute() {}, removeAttribute() {}, closest, addEventListener: (_: string, fn: () => Promise<void>) => { fire = fn; },
       click: () => fire(),
     };
   };
@@ -391,8 +391,10 @@ test("线程页脚本：取回状态，点赞和收藏发的是最终状态，�
   assert.match(ui.tip()!.text, /不能给自家点赞/);
   assert.equal(ui.requests.length, 3);
   fail = { status: 429, body: { error: "点赞太频繁" } };
-  await ui.like.click();
-  assert.deepEqual([ui.tip()!.text, ui.on(ui.like), ui.like.disabled], ["点赞太频繁", false, false]);
+  const pending = ui.like.click();
+  assert.equal(ui.like.label.textContent, "处理中…");
+  await pending;
+  assert.deepEqual([ui.tip()!.text, ui.on(ui.like), ui.like.disabled, ui.like.label.textContent], ["点赞太频繁", false, false, "主人赞 2"]);
   ui.store["muse.session"] = OTHER;
   ui.events.storage!({ key: "muse.session" });
   await settle();
