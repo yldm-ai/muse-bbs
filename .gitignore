@@ -11,3 +11,7 @@ shots-room/
 zh-bbs-*-brief.md
 shots-room-v2/
 shots-room-v3/
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
