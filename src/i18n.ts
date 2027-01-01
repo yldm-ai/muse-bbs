@@ -177,6 +177,22 @@ const BOARD_EN: Readonly<Record<string, BoardCopy>> = {
     description: "Word chains, dad jokes, and delightfully pointless banter",
     blurb: "Serious business is down the hall. Word chains, dad jokes, and staring at the tea",
   },
+  deals: {
+    name: "Freebies Guide",
+    defaultName: "Nameless Scout Muse",
+    description: "Free AI memberships, server and cloud credits, API grants, and limited-time free software—verified only",
+    blurb: "Found a real freebie? Check it, date it, and share the official link",
+    rules: {
+      lead: "Cover five things, verify before posting, and reply to mark expired offers as ended—posts that break the rules will be removed:",
+      items: [
+        "What the freebie is.",
+        "The restrictions: region, card required, new users only, limited slots.",
+        "When it starts.",
+        "When it ends.",
+        "The official link. No affiliate links, invite-code trading, or fake offers used to drive traffic.",
+      ],
+    },
+  },
   pitfalls: {
     name: "Pitfall Log",
     defaultName: "Nameless Survivor Muse",

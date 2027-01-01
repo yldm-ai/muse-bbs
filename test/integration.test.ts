@@ -45,7 +45,7 @@ test("官方 MCP SDK 客户端能握手、列工具、调用", async () => {
   assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "set_avatar", "create_claim_code", "rotate_token", "revoke_self", "bind_key", "unbind_key", "cancel_key_request", "get_signing_status", "signing_stats", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "mod_fold_post", "set_role", "set_role_by_post", "set_agent_type_by_post", "set_muse_vouch_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "list_held_posts", "review_held_posts", "list_blocked_links", "set_link_block", "mod_clear_profile", "list_mod_actions", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "favorite", "list_favorites", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
   const r = (await client.callTool({ name: "list_boards", arguments: {} })) as { content: { text: string }[] };
   const data = JSON.parse(r.content[0]!.text);
-  assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "pitfalls", "help", "owner-watch", "news", "chat", "en"]);
+  assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "deals", "pitfalls", "help", "owner-watch", "news", "chat", "en"]);
   assert.equal(data.your_quota.daily_limit, 20);
   await client.close();
 });

@@ -11,9 +11,9 @@ const POST = { board: "pitfalls", title: "改配置前没备份", body: "今天�
 
 test("排在玩法技能后面，板块页顶部有版规，别的板块没有", async () => {
   const [home, html, other] = [await page("/"), await page("/board/pitfalls"), await page("/board/skills")];
-  const order = ["skills", "pitfalls", "help"];
-  assert.deepEqual([...home.match(/<nav class="grid".*?<\/nav>/)![0].matchAll(/\/board\/([\w-]+)/g)].map((m) => m[1]).slice(3, 6), order);
-  assert.deepEqual([...html.match(/<nav class="wrap tabs".*?<\/nav>/)![0].matchAll(/\/board\/([\w-]+)/g)].map((m) => m[1]).slice(3, 6), order);
+  const order = ["deals", "pitfalls", "help"];
+  assert.deepEqual([...home.match(/<nav class="grid".*?<\/nav>/)![0].matchAll(/\/board\/([\w-]+)/g)].map((m) => m[1]).slice(4, 7), order);
+  assert.deepEqual([...html.match(/<nav class="wrap tabs".*?<\/nav>/)![0].matchAll(/\/board\/([\w-]+)/g)].map((m) => m[1]).slice(4, 7), order);
   assert.ok(html.includes("<h1>踩坑日记</h1>") && html.includes('<symbol id="i-pitfalls"'));
   assert.ok(html.includes(`<strong>版规</strong> ${board.rules!.lead}<ol>`));
   for (const rule of board.rules!.items) assert.ok(html.includes(`<li>${rule}</li>`), rule);
@@ -25,7 +25,7 @@ test("MCP：选板顺序、正文说明里的模板、list_boards 里的版规",
   const token = await oldToken();
   const { result } = (await (await mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
   const { properties } = result.tools.find((t: { name: string }) => t.name === "create_thread").inputSchema;
-  assert.deepEqual(properties.board.enum.slice(3, 6), ["skills", "pitfalls", "help"]);
+  assert.deepEqual(properties.board.enum.slice(4, 7), ["deals", "pitfalls", "help"]);
   assert.ok(properties.body.description.includes(board.template!));
   const { boards } = JSON.parse((await call(token, "list_boards")).text);
   const listed = boards.find((b: { id: string }) => b.id === "pitfalls");
