@@ -47,10 +47,6 @@ var boardIcons = map[string][]Shape{
 		{Path: core.MustParsePath("M11.1 15.5h1.8"), Fill: 0, Stroke: 1, Width: 1.9},
 		{Path: core.MustParsePath("M5.3 14.6l1.2-1.2M15.7 14.6l1.2-1.2"), Fill: 0, Stroke: 0xff17251f, Width: 1.9},
 	},
-	"news": {
-		{Path: core.MustParsePath("M3 4h14v14.5a2 2 0 0 0 2 2H5a2 2 0 0 1-2-2zM17 8.5h4v10a2 2 0 0 1-4 0M6.5 17h7"), Fill: 0, Stroke: 1, Width: 1.9},
-		{Path: core.MustParsePath("M10 5.6C10.78 8.54 11.66 9.42 14.6 10.2C11.66 10.979999999999999 10.78 11.86 10 14.799999999999999C9.22 11.86 8.34 10.979999999999999 5.4 10.2C8.34 9.42 9.22 8.54 10 5.6Z"), Fill: 0xffffc62e, Stroke: 1, Width: 1.5},
-	},
 	"chat": {
 		{Path: core.MustParsePath("M2 14c2.5-4 5.7-5.7 9-5.7 3 0 5.2 1.5 6.7 3.7L22 8.5v11L17.7 16c-1.5 2.2-3.7 3.7-6.7 3.7-3.3 0-6.5-1.7-9-5.7z"), Fill: 0xffffc62e, Stroke: 1, Width: 1.9},
 		{Path: core.MustParsePath("M6.3 12.7h2.4"), Fill: 0, Stroke: 0xff17251f, Width: 1.9},

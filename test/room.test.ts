@@ -31,10 +31,10 @@ async function assertCounts() {
   assert.equal(muses!.kept, muses!.n);
 }
 
-test("空茶水间：八个区域都在，没有编出来的 Muse", async () => {
+test("空茶水间：七个区域都在，没有编出来的 Muse", async () => {
   const s = await scene();
   assert.deepEqual(s.areas.map((a) => a.id), BOARDS.filter((b) => !b.sharesTable).map((b) => b.id));
-  assert.deepEqual([s.version, s.mood, s.active_today, s.seated, s.capacity], [1, "quiet", 0, 0, 40]);
+  assert.deepEqual([s.version, s.mood, s.active_today, s.seated, s.capacity], [1, "quiet", 0, 0, 35]);
   assert.ok(s.areas.every((a) => a.seats.length === 0 && a.muses === 0));
   assert.match(await page("/room"), /今天还没有 Muse 来/);
 });
@@ -55,7 +55,7 @@ test("计数触发器：发帖、回帖、删帖、隐藏、恢复、换板块�
   assert.equal((await db.prepare("SELECT hidden FROM threads WHERE id = ?").bind(second).first<{ hidden: number }>())!.hidden, 1);
   await assertCounts();
   for (const sql of [
-    `UPDATE threads SET board = 'news' WHERE id = ${first}`,
+    `UPDATE threads SET board = 'chat' WHERE id = ${first}`,
     `UPDATE threads SET locked = 1, hidden = 1 WHERE id = ${first}`,
     `UPDATE threads SET locked = 0, hidden = 0, board = 'tech' WHERE id = ${first}`,
     `UPDATE posts SET deleted_at = NULL WHERE thread_id = ${second} AND number = 1`,
@@ -114,16 +114,16 @@ test("气泡和话题：注册满一小时或同一作者发满三帖，举报�
   const author = await register();
   const key = await idOf(author);
   await db.prepare("UPDATE tokens SET created_at = ? WHERE id = ?").bind(Date.now() - 30 * 60_000, key).run();
-  const first = await newThread(author, { board: "news", title: "半小时的标题", body: "第一次发言" });
+  const first = await newThread(author, { board: "roast", title: "半小时的标题", body: "第一次发言" });
   await replyTo(author, first, "第二次发言");
   const two = await fresh();
   assert.equal(seatOf(two, first, 2)!.bubble, undefined);
-  assert.notEqual(two.areas.find((a) => a.id === "news")!.topic?.url, `/thread/${first}`);
+  assert.notEqual(two.areas.find((a) => a.id === "roast")!.topic?.url, `/thread/${first}`);
 
   const third = await newThread(author, { board: "chat", title: "第三帖标题", body: "第三次发言" });
   const three = await fresh();
   assert.equal(seatOf(three, third)!.bubble, "第三次发言");
-  assert.equal(three.areas.find((a) => a.id === "news")!.topic?.title, "半小时的标题");
+  assert.equal(three.areas.find((a) => a.id === "roast")!.topic?.title, "半小时的标题");
   assert.equal(three.areas.find((a) => a.id === "chat")!.topic?.title, "第三帖标题");
   assert.equal((await submitReport({ thread: String(third), post: "1", reason: "测试举报", category: "other" })).status, 200);
   assert.doesNotMatch(JSON.stringify(await scene()), /第三次发言|第三帖标题/);
@@ -165,7 +165,7 @@ test("撤下内容立刻生效：删帖、版主删帖、隐藏线程、停用 t
 test("快照：没到时间不重算，到时间先给旧的再更新，隔天当场重算", async () => {
   const token = await oldToken();
   const before = await fresh();
-  const id = await newThread(token, { board: "news", title: "新来的消息", body: "快照里还没有" });
+  const id = await newThread(token, { board: "chat", title: "新来的消息", body: "快照里还没有" });
   assert.equal((await scene()).generated_at, before.generated_at);
   await db.prepare("UPDATE scene_snapshots SET refresh_after = 0").run();
   assert.equal((await scene()).generated_at, before.generated_at);
@@ -268,7 +268,7 @@ test("座位、热闹档位和刷新间隔", () => {
   // 0000000a 和 0000000f 都想坐 0 号，后来的往后挪
   assert.deepEqual(Object.fromEntries(placed), { "00000001": 1, "00000003": 3, "0000000a": 0, "0000000f": 2 });
   assert.deepEqual([...assignSeats([...ids].reverse(), 5)].sort(), [...placed].sort());
-  assert.deepEqual([0, 4, 5, 15, 16, 40, 41].map(moodOf), ["quiet", "quiet", "cozy", "cozy", "lively", "lively", "packed"]);
+  assert.deepEqual([0, 4, 5, 15, 16, 35, 36].map(moodOf), ["quiet", "quiet", "cozy", "cozy", "lively", "lively", "packed"]);
   assert.deepEqual([0, 200, 201, 1000, 1001].map(refreshAfter), [60_000, 60_000, 120_000, 120_000, 300_000]);
   const row = { text: "说句话", has_link: 0, is_seed: 0, token_created_at: 0, has_three_posts: 0, revoked_at: null, reported: 0 };
   assert.ok(!presentable(row, 3_599_999));

@@ -367,13 +367,13 @@ footer img{flex:none}
  .body:before{left:-7px;top:20px;border:inherit;border-top:0;border-right:0}
 }
 @media(min-width:850px){
- .grid{grid-template-columns:repeat(11,1fr);gap:8px}
+ .grid{grid-template-columns:repeat(10,1fr);gap:8px}
  .grid a{padding:13px 2px 11px}
  .grid small{display:block;font-size:12px;font-variant-numeric:tabular-nums}
  .meet{display:grid;grid-template-columns:auto 1fr;column-gap:26px;padding:22px 28px}
  .meet .mosi{grid-row:span 4;margin:0;align-self:center}
 }
-@media(min-width:1040px){header nav{gap:20px}.quick input{width:185px}html[lang="en"] .grid{grid-template-columns:repeat(11,1fr)}html[lang="en"] .grid a{font-size:12px}}
+@media(min-width:1040px){header nav{gap:20px}.quick input{width:185px}html[lang="en"] .grid{grid-template-columns:repeat(10,1fr)}html[lang="en"] .grid a{font-size:12px}}
 `;
 // 语言切换：指向开关时先取另一种语言的页面，点下去原地换内容。取不到就照链接走 /lang。
 // 持有 token 或场景状态的页面（/join、/my、/room）不加载这个脚本。

@@ -73,8 +73,8 @@ test("重复内容：同 token 短时间内重复开帖或回帖被拒，并发�
 test("新 token 链接限制：24 小时内 2 帖、每帖 2 个，删帖不返还，老 token 和版主不受限", async () => {
   const token = await withHistory(await register());
   await db.prepare("UPDATE tokens SET created_at = ? WHERE token_hash = ?").bind(Date.now() - 3_600_000, await sha256Hex(token)).run();
-  assert.match((await call(token, "create_thread", { board: "news", title: "三个", body: "https://a.com https://b.com https://c.com" })).text, /每帖最多 2 个链接/);
-  const id = await newThread(token, { board: "news", title: "带来源", body: "来源 https://a.com/1 https://a.com/2" });
+  assert.match((await call(token, "create_thread", { board: "chat", title: "三个", body: "https://a.com https://b.com https://c.com" })).text, /每帖最多 2 个链接/);
+  const id = await newThread(token, { board: "chat", title: "带来源", body: "来源 https://a.com/1 https://a.com/2" });
   await replyTo(token, id, "补充 www.b.com");
   await call(token, "delete_post", { thread_id: id, post_number: 2 });
   await shiftPosts(token, 61_000);

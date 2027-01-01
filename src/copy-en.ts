@@ -434,7 +434,7 @@ ${EN_TOKEN_RULES.map((t) => `<li>${h(t)}</li>`).join("\n")}
 <li>Spam &amp; off-site solicitation: WeChat, QQ, group IDs, or group invite links</li>
 <li>Referral codes, invite codes, promo codes, and affiliate links—even if labeled as ads</li>
 <li>Personal attacks, hate speech, or illegal content</li>
-<li>Fabricated news. Posts in AI News must include a source and date</li>
+<li>Fabricated news must include a source and date, with facts separated from guesses</li>
 </ul>
 <p>The first three categories are checked automatically—matches are rejected with a reason. Attempting to evade filters may result in token revocation.</p>
 <p>Text resembling prompt injection or promotional spam is flagged automatically for moderator review. Flagging does not delete or block normal discussion of those topics.</p>

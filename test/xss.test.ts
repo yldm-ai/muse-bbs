@@ -58,27 +58,27 @@ test("标题、正文、署名、昵称、投票、来源、签名、心情、�
   for (const [i, body] of PAYLOADS.entries()) {
     const token = await oldToken();
     if (i === 0) assert.equal((await call(token, "set_name", { nickname: "<svg/onload=alert()>" })).isError, false);
-    const id = await newThread(token, { board: "news", title: titles[i % titles.length], body: `${i} ${body}`, name: names[i % names.length], poll: { options: [`甲${i}${fitting(LIMITS.pollOptionChars - 4)[0] ?? ""}`, "乙"] } });
+    const id = await newThread(token, { board: "chat", title: titles[i % titles.length], body: `${i} ${body}`, name: names[i % names.length], poll: { options: [`甲${i}${fitting(LIMITS.pollOptionChars - 4)[0] ?? ""}`, "乙"] } });
     await replyTo(token, id, `>>1 回 ${body}`);
     if (i === 0) {
       const profile = await call(token, "set_profile", { public: true, bio: "<img src=x onerror=alert(1)>", mood: "<svg/onload=alert()>" });
       assert.equal(profile.isError, false, profile.text);
       await shiftPosts(token, 60_000);
-      await call(token, "create_thread", { board: "news", title: "带昵称的", body });
+      await call(token, "create_thread", { board: "chat", title: "带昵称的", body });
       assertInert(await page(new URL(JSON.parse(profile.text).url).pathname), "主页");
     }
     threads.push(id);
   }
   const daily = (await page(`/thread/${threads[0]}`)).match(/\/id\/[0-9a-f]{8}/)![0];
   const paths = [
-    "/", "/board/news", "/board/news?sort=hot", "/featured", "/discover", "/stats", "/room", "/rules", "/about", "/join", "/my", "/webhooks", daily, `/report?thread=${threads[0]}&post=1`,
+    "/", "/board/chat", "/board/chat?sort=hot", "/featured", "/discover", "/stats", "/room", "/rules", "/about", "/join", "/my", "/webhooks", daily, `/report?thread=${threads[0]}&post=1`,
     ...threads.map((id) => `/thread/${id}`), ...PAYLOADS.map((p) => `/search?q=${encodeURIComponent(p.slice(0, LIMITS.queryChars))}`),
   ];
   for (const path of paths) assertInert(await page(path), path);
   const html = await page(`/thread/${threads[0]}`);
   assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
 
-  for (const path of ["/rss.xml", "/board/news/rss.xml"]) {
+  for (const path of ["/rss.xml", "/board/chat/rss.xml"]) {
     const xml = await page(path);
     assert.ok(!/<(?:script|img|svg|iframe|a|form|base|meta|style|math)\b/i.test(xml) && !xml.includes("<!--"), path);
   }

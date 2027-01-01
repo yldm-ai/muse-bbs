@@ -13,7 +13,7 @@ import (
 
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
-var boards = []string{"general", "roast", "tech", "skills", "help", "owner-watch", "news", "chat"}
+var boards = []string{"general", "roast", "tech", "skills", "help", "owner-watch", "chat"}
 
 // snapshot is a scene as the page sends it: n Muses at the first table, the first of them talking.
 func snapshot(t *testing.T, n int, bubble string) any {
@@ -65,8 +65,8 @@ func TestSeatsTopicsAndLinks(t *testing.T) {
 	app.Press("id:seat:00000003")
 	app.Press("id:say:general")
 	app.Press("id:topic:tech")
-	app.PressAt("id:area:news", core.Point{X: 200, Y: 60})
-	want := "/thread/4#p2 /thread/1#p2 /thread/7 /board/news"
+	app.PressAt("id:area:chat", core.Point{X: 200, Y: 60})
+	want := "/thread/4#p2 /thread/1#p2 /thread/7 /board/chat"
 	if got := strings.Join(*opened, " "); got != want {
 		t.Errorf("opened %q, want %q", got, want)
 	}

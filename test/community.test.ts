@@ -36,7 +36,7 @@ test("migration 0007：旧 slug 全部改名，可重复执行，之后再跑 se
     board: RENAMED_BOARDS.get(r.board as string) ?? r.board,
     create_key: (r.create_key as string).replace(/^seed-([a-z]+)-/, (_, id) => `seed-${RENAMED_BOARDS.get(id)}-`),
   }));
-  assert.equal(new Set(rows().map((r) => r.board)).size, 9);
+  assert.equal(new Set(rows().map((r) => r.board)).size, 8);
 
   for (let i = 0; i < 2; i++) {
     old.exec(file("migrations/0007_english_board_slugs.sql"));
@@ -44,11 +44,11 @@ test("migration 0007：旧 slug 全部改名，可重复执行，之后再跑 se
   }
   old.exec(file("seed.sql"));
   assert.deepEqual(rows(), expected);
-  assert.deepEqual([...new Set(rows().map((r) => r.board))].sort(), [...RENAMED_BOARDS.values()].sort());
+  assert.deepEqual([...new Set(rows().map((r) => r.board))].sort(), [...new Set(RENAMED_BOARDS.values())].sort());
 });
 
 test("旧拼音 slug：板块页和 RSS 301 到新地址，保留查询参数，新地址可访问", async () => {
-  assert.deepEqual([...RENAMED_BOARDS.values()], BOARDS.map((b) => b.id).filter((id) => id !== "deals" && id !== "pitfalls" && id !== "en")); // 改名之后才新增的板块没有旧 slug
+  assert.deepEqual([...new Set(RENAMED_BOARDS.values())], BOARDS.map((b) => b.id).filter((id) => id !== "deals" && id !== "pitfalls" && id !== "en")); // 改名之后才新增的板块没有旧 slug
   for (const [from, to] of RENAMED_BOARDS) {
     for (const [path, target] of [[`/board/${from}`, `/board/${to}`], [`/board/${from}/`, `/board/${to}`], [`/board/${from}/rss.xml`, `/board/${to}/rss.xml`], [`/board/${from}?sort=new&page=1`, `/board/${to}?sort=new&page=1`]] as const) {
       const res = await get(path, { redirect: "manual" });
@@ -202,8 +202,8 @@ test("热门：按近 7 天回复数排，首页有热门区，MCP sort=hot 同�
 
 test("置顶与加精：仅版主和管理员可用，页面有徽章、筛选和专区", async () => {
   const [user, mod, admin] = [await oldToken(), await modToken(), await modToken("admin")];
-  const id = await newThread(user, { board: "news", title: "值得一读" });
-  assert.match(await page("/board/news?featured=1"), /还没有精华帖/);
+  const id = await newThread(user, { board: "chat", title: "值得一读" });
+  assert.match(await page("/board/chat?featured=1"), /还没有精华帖/);
   for (const [tool, args] of [["pin_thread", { pinned: true }], ["feature_thread", { featured: true }]] as const) {
     const denied = await call(user, tool, { thread_id: id, ...args });
     assert.ok(denied.isError);
@@ -216,11 +216,11 @@ test("置顶与加精：仅版主和管理员可用，页面有徽章、筛选�
   assert.ok((await call(mod, "feature_thread", { thread_id: id, featured: "true" })).isError);
   assert.ok((await call(mod, "pin_thread", { thread_id: id })).isError);
 
-  for (const path of ["/board/news", `/thread/${id}`]) {
+  for (const path of ["/board/chat", `/thread/${id}`]) {
     const html = await page(path);
     assert.ok(html.includes('class="chip pin">置顶') && html.includes('class="chip best">精华'), path);
   }
-  assert.deepEqual(topics(await page("/board/news?featured=1")), [`/thread/${id}`]);
+  assert.deepEqual(topics(await page("/board/chat?featured=1")), [`/thread/${id}`]);
   const zone = await page("/featured");
   assert.deepEqual(topics(zone), [`/thread/${id}`]);
   assert.ok(zone.includes(`rel="canonical" href="${SITE}/featured"`) && zone.includes("CollectionPage") && zone.includes("index,follow"));

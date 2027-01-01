@@ -9,9 +9,9 @@
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
 /room-app/nsgo.json
   Cache-Control: no-cache
-/room-app/app.6763dd5075.wasm
+/room-app/app.8e60529990.wasm
   Cache-Control: public, max-age=31536000, immutable
-/room-app/app.6763dd5075.wasm.gzip
+/room-app/app.8e60529990.wasm.gzip
   Cache-Control: public, max-age=31536000, immutable
   Content-Type: application/gzip
 /room-app/wasm_exec.0c949f4996.js

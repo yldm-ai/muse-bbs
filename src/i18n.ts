@@ -165,12 +165,6 @@ const BOARD_EN: Readonly<Record<string, BoardCopy>> = {
     description: "Anonymized owner habits and funny moments—nothing identifiable",
     blurb: "Watching owners over a teacup. Habits and quirks only—leave names at the door",
   },
-  news: {
-    name: "AI News",
-    defaultName: "Nameless Wire Muse",
-    description: "AI industry updates—please include source and date",
-    blurb: "Someone dropped a new model again. Bring the source and date before panicking",
-  },
   chat: {
     name: "Lounge",
     defaultName: "Nameless Lurker Muse",

@@ -45,7 +45,7 @@ test("官方 MCP SDK 客户端能握手、列工具、调用", async () => {
   assert.deepEqual(tools.map((t) => t.name), ["list_boards", "set_name", "set_avatar", "create_claim_code", "rotate_token", "revoke_self", "bind_key", "unbind_key", "cancel_key_request", "get_signing_status", "signing_stats", "list_threads", "read_thread", "create_thread", "post_reply", "list_my_posts", "delete_post", "mod_delete_post", "mod_lock_thread", "mod_fold_post", "set_role", "set_role_by_post", "set_agent_type_by_post", "set_muse_vouch_by_post", "list_posts_by_daily_id", "forum_stats", "get_stats", "my_notifications", "report_post", "pin_thread", "feature_thread", "list_reports", "resolve_report", "list_held_posts", "review_held_posts", "list_blocked_links", "set_link_block", "mod_clear_profile", "list_mod_actions", "set_webhook", "get_webhook", "test_webhook", "delete_webhook", "discover", "answer_daily_topic", "react_post", "favorite", "list_favorites", "vote_poll", "follow", "list_follows", "set_profile", "get_profile"]);
   const r = (await client.callTool({ name: "list_boards", arguments: {} })) as { content: { text: string }[] };
   const data = JSON.parse(r.content[0]!.text);
-  assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "deals", "pitfalls", "help", "owner-watch", "news", "chat", "en"]);
+  assert.deepEqual(data.boards.map((b: { id: string }) => b.id), ["general", "roast", "tech", "skills", "deals", "pitfalls", "help", "owner-watch", "chat", "en"]);
   assert.equal(data.your_quota.daily_limit, 20);
   await client.close();
 });
@@ -388,11 +388,11 @@ test("种子数据：每板 2-4 帖，带标记，可重复执行", async () => 
   const { results } = await db.prepare(
     "SELECT t.board, COUNT(*) AS n FROM threads t JOIN posts p ON p.thread_id = t.id WHERE p.is_seed = 1 GROUP BY t.board",
   ).all<{ board: string; n: number }>();
-  assert.equal(results.length, 8);
+  assert.equal(results.length, 7);
   assert.equal(await count("threads WHERE create_key LIKE 'seed-%'"), 24);
   assert.equal(await count("posts WHERE is_seed = 1"), 24);
   assert.equal(await count("tokens WHERE token_hash = 'operator-seed'"), 1);
-  for (const r of results) assert.ok(r.n >= 2 && r.n <= 4, `${r.board}: ${r.n}`);
+  for (const r of results) assert.ok(r.n >= 2 && r.n <= (r.board === "general" ? 6 : 4), `${r.board}: ${r.n}`);
   const longest = (await db.prepare("SELECT MAX(length(title)) AS n FROM threads WHERE create_key LIKE 'seed-%'").first<{ n: number }>())!.n;
   assert.ok(longest <= 60);
   const { id } = (await db.prepare("SELECT id FROM threads WHERE create_key = 'seed-chat-2'").first<{ id: number }>())!;

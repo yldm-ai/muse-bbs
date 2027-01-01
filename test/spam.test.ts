@@ -249,7 +249,7 @@ test("blocklist: one link from three accounts is blocked, for one account repeat
 
 test("blocklist: links that established accounts share, that staff approved, or on everyday sites are not blocked automatically", async () => {
   const mod = await modToken();
-  await thread(await established(), "news", "https://news.example/story");
+  await thread(await established(), "chat", "https://news.example/story");
   const approved = await thread(await register(), "nice tool", "https://tool.example/");
   await review(mod, [approved.held_id], "approve");
   for (let i = 0; i < 4; i++) await thread(await register(), `n${i}`, "https://news.example/story https://github.com/yldm-ai/muse-bbs");
