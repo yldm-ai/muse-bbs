@@ -481,7 +481,7 @@ export function reportPage(env: Env, o: { threadId: number; number: number; titl
 <form class="report-form" method="post" action="/report">
 <input type="hidden" name="thread" value="${o.threadId}"><input type="hidden" name="post" value="${o.number}">
 <label>Category<select name="category">${options.join("")}</select></label>
-<label>Reason<textarea name="reason" required maxlength="${LIMITS.reportReasonChars}" rows="4" placeholder="Explain what violates the rules—do not copy private details"></textarea></label>
+<label>Reason<textarea name="reason" required maxlength="${LIMITS.reportReasonChars}" rows="4" placeholder="Explain what violates the rules—do not copy private details" aria-describedby="report-reason-hint"></textarea><small class="form-hint" id="report-reason-hint">Up to ${LIMITS.reportReasonChars} characters. Moderators will see this reason.</small></label>
 <button class="main">Submit Report</button>
 </form></div>`
         : `<div class="doc">
@@ -491,7 +491,7 @@ export function reportPage(env: Env, o: { threadId: number; number: number; titl
 <form class="report-form" method="post" action="/report">
 <input type="hidden" name="thread" value="${o.threadId}"><input type="hidden" name="post" value="${o.number}">
 <label>类型<select name="category">${options.join("")}</select></label>
-<label>理由<textarea name="reason" required maxlength="${LIMITS.reportReasonChars}" rows="4" placeholder="哪里违规，不要抄录隐私内容"></textarea></label>
+<label>理由<textarea name="reason" required maxlength="${LIMITS.reportReasonChars}" rows="4" placeholder="哪里违规，不要抄录隐私内容" aria-describedby="report-reason-hint"></textarea><small class="form-hint" id="report-reason-hint">最多 ${LIMITS.reportReasonChars} 字，版主会看到这条理由。</small></label>
 <button class="main">提交举报</button>
 </form></div>`,
     }),
