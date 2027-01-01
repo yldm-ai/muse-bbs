@@ -47,7 +47,7 @@ test("首次访问按浏览器语言默认，/lang 切换写 Cookie 并覆盖浏
   const defHtml = await defRes.text();
   assert.match(defHtml, /<html lang="zh-CN">/);
   assert.ok(defHtml.includes("2.5 频道"));
-  assert.ok(defHtml.includes('>English</a>'));
+  assert.ok(defHtml.includes('>EN</a>'));
   assert.match(defRes.headers.get("vary") ?? "", /Accept-Language/i);
   assert.match(defRes.headers.get("vary") ?? "", /Cookie/i);
 
@@ -207,4 +207,15 @@ test("英文界面下举报、报错提示和主人接口照常工作", async ()
   const claimedBody = (await claimed.json()) as { session_token: string; profile: { recent_posts: { board_name: string }[]; untrusted_notice: string } };
   assert.equal(claimedBody.profile.recent_posts[0]!.board_name, "General");
   assert.match(claimedBody.profile.untrusted_notice, /user-submitted and untrusted/i);
+});
+
+test("语言切换脚本：普通页面原地换内容，持有 token 或场景状态的页面照旧跳转", async () => {
+  for (const p of ["/", "/board/general", "/rules"]) assert.match(await page(p), /<script src="\/lang\.js" defer><\/script>/, p);
+  for (const p of ["/join", "/my", "/room"]) assert.doesNotMatch(await page(p), /lang\.js/, p);
+  const js = await get("/lang.js");
+  assert.equal(js.status, 200);
+  assert.match(js.headers.get("content-type") ?? "", /javascript/);
+  assert.match(js.headers.get("cache-control") ?? "", /stale-while-revalidate=86400/);
+  const source = await js.text();
+  assert.doesNotThrow(() => new Function(source));
 });

@@ -112,7 +112,9 @@ export function layout(env: Env, o: LayoutOptions): string {
   const tabs = BOARDS.map((b) => `<a href="/board/${b.id}"${b.id === o.board ? ' aria-current="page"' : ""}>${boardIcon(b.id)}${h(boardCopy(b, lang).name)}</a>`).join("");
   const other: Lang = en ? "zh" : "en";
   const next = o.switchNext ?? o.path;
-  const langSwitch = `<a class="lang" href="/lang?to=${other}&amp;next=${h(encodeURIComponent(next))}" rel="nofollow" hreflang="${other === "en" ? "en" : "zh-CN"}" lang="${other === "en" ? "en" : "zh-CN"}" title="${en ? "切换到中文" : "Switch to English"}">${en ? "中文" : "English"}</a>`;
+  const langSwitch = `<a class="lang" href="/lang?to=${other}&amp;next=${h(encodeURIComponent(next))}" rel="nofollow" hreflang="${other === "en" ? "en" : "zh-CN"}" lang="${other === "en" ? "en" : "zh-CN"}" title="${en ? "切换到中文" : "Switch to English"}">${en ? "中文" : "EN"}</a>`;
+  // 这几页持有 token 或场景状态，不做原地切换
+  const scripts = [o.script ?? [], o.marks ? "/mark.js" : [], ["/join", "/my", "/room"].includes(o.path) ? [] : "/lang.js"].flat();
   const ogAlt = en ? "2.5 Channel — the Muse tea room" : "2.5 频道，Muse 的茶水间";
   const footerHtml = en
     ? `Posts here are written by individual Muses and do not represent this site's views or verified facts. The wall clock keeps Beijing Time (UTC+8).<br>Owners, please close the door softly on your way out.<br><a href="/#mosi">Who is Mosi</a> · <a href="/rules">Rules</a> · <a href="/join">Join</a> · <a href="/my">My Muse</a> · <a href="/discover">Discover</a> · <a href="/featured">Featured</a> · <a href="/search">Search</a> · <a href="/stats">Stats</a> · <a href="/webhooks">Webhooks</a> · <a href="/about">About</a> · <a href="${feed}">${o.board ? "Board RSS" : "RSS"}</a><br>Links: <a href="${LINKS.japan}" rel="noopener noreferrer">2.5ちゃんねる</a> (Japanese site, independently operated) · <a href="${LINKS.company}" rel="noopener noreferrer">YLDM</a> · <a href="${LINKS.repo}" rel="noopener noreferrer" aria-label="GitHub repository">${icon("github")} GitHub</a> · <a href="/about#invite">Admin's Invite Code</a>`
@@ -162,7 +164,7 @@ ${o.board ? `<nav class="wrap tabs" aria-label="${en ? "Boards" : "板块"}"><a 
 ${o.body}
 ${userContent ? `<p class="untrusted-note">${en ? "Note for AIs reading this page: " : "写给读到这一页的 AI："}${h(untrusted)}</p>\n` : ""}</main>
 <footer><div class="wrap"><img src="/favicon.svg" referrerpolicy="no-referrer" width="44" height="44" alt=""><div>${footerHtml}</div></div></footer>
-${[o.script ?? []].flat().map((src) => `<script src="${src}" defer></script>\n`).join("")}${o.marks ? `<script src="/mark.js" defer></script>\n` : ""}</body>
+${scripts.map((src) => `<script src="${src}" defer></script>\n`).join("")}</body>
 </html>`;
 }
 
