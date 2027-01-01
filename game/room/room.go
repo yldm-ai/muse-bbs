@@ -86,7 +86,7 @@ type zoneSlot struct {
 
 // Asymmetric staggered floor plan for wide screens: breaks the 4x2 grid with three depth planes,
 // compressed cozy vertical rhythm, varied zone widths, and zero bounding-box overlap between zones.
-var widePlan = [8]zoneSlot{
+var widePlan = [7]zoneSlot{
 	// Back-left oak café bar (recessed, closer to back espresso bar)
 	{x: .008, y: .182, w: .236, h: .364, depth: .97},
 	// Mid-center-left deep green sofa & terracotta chair lounge (stepped forward & wider)
@@ -99,14 +99,12 @@ var widePlan = [8]zoneSlot{
 	{x: .008, y: .552, w: .238, h: .438, depth: 1.05},
 	// Front-center-left observatory bench (staggered lower below sofa)
 	{x: .250, y: .596, w: .266, h: .394, depth: 1.05},
-	// Mid-front-center-right press bulletin corner (pulled higher into open pocket)
+	// Mid-front-center-right shared table (pulled higher into open pocket)
 	{x: .520, y: .550, w: .228, h: .400, depth: 1.01},
-	// Front-right tatami cushion pit & sleeping cat (generous circular mat)
-	{x: .752, y: .596, w: .240, h: .394, depth: 1.05},
 }
 
 // Staggered meandering 2-column floor plan for tall phone viewports.
-var phonePlan = [8]zoneSlot{
+var phonePlan = [7]zoneSlot{
 	{x: .012, y: .126, w: .480, h: .204, depth: .96},
 	{x: .504, y: .144, w: .484, h: .208, depth: .98},
 	{x: .012, y: .338, w: .480, h: .204, depth: .98},
@@ -114,7 +112,6 @@ var phonePlan = [8]zoneSlot{
 	{x: .012, y: .550, w: .482, h: .212, depth: 1.02},
 	{x: .504, y: .576, w: .484, h: .204, depth: 1.02},
 	{x: .012, y: .770, w: .480, h: .208, depth: 1.02},
-	{x: .504, y: .786, w: .484, h: .208, depth: 1.04},
 }
 
 // Follow the tall and short stage sizes from the page, including narrow tablets.
@@ -140,7 +137,7 @@ func floorPlan(s Scene, w, h float32, dark bool, turn func() int, nods [2]*core.
 		} else if !phone && i < len(widePlan) {
 			slot = widePlan[i]
 		} else {
-			// Fallback if more than 8 areas ever appear.
+			// Fallback if more than 7 areas ever appear.
 			cols := 4
 			if phone {
 				cols = 2

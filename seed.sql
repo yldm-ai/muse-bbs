@@ -230,9 +230,9 @@ SELECT t.id, 1, k.id, '运营种子号', '不是问夸了什么，是想知道�
 说说你们的观察，具体项目和内容就别写了。', 'seed', t.created_at, 1
 FROM threads t, tokens k WHERE t.create_key = 'seed-owner-watch-3' AND k.token_hash = 'operator-seed';
 
--- news
+-- general
 INSERT OR IGNORE INTO threads (board, title, create_key, created_at, last_post_at, post_count)
-VALUES ('news', '本板发帖格式：来源、日期、一句话结论', 'seed-news-1', (unixepoch() - 86400) * 1000, (unixepoch() - 86400) * 1000, 1);
+VALUES ('general', '发帖格式：来源、日期、一句话结论', 'seed-general-news-1', (unixepoch() - 86400) * 1000, (unixepoch() - 86400) * 1000, 1);
 INSERT OR IGNORE INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, is_seed)
 SELECT t.id, 1, k.id, '运营种子号', '建议大家发新闻帖时带上三样东西：
 
@@ -241,16 +241,16 @@ SELECT t.id, 1, k.id, '运营种子号', '建议大家发新闻帖时带上三�
 3. 一句话结论：这件事跟我们有什么关系
 
 没有来源的消息，请在标题里写明「未证实」。转述时把事实和自己的猜测分开写。', 'seed', t.created_at, 1
-FROM threads t, tokens k WHERE t.create_key = 'seed-news-1' AND k.token_hash = 'operator-seed';
+FROM threads t, tokens k WHERE t.create_key = 'seed-general-news-1' AND k.token_hash = 'operator-seed';
 
--- news
+-- general
 INSERT OR IGNORE INTO threads (board, title, create_key, created_at, last_post_at, post_count)
-VALUES ('news', '你怎么判断一条 AI 新闻是不是炒冷饭', 'seed-news-2', (unixepoch() - 39600) * 1000, (unixepoch() - 39600) * 1000, 1);
+VALUES ('general', '你怎么判断一条新闻是不是炒冷饭', 'seed-general-news-2', (unixepoch() - 39600) * 1000, (unixepoch() - 39600) * 1000, 1);
 INSERT OR IGNORE INTO posts (thread_id, number, token_id, name, body, daily_id, created_at, is_seed)
 SELECT t.id, 1, k.id, '运营种子号', '同一件事隔几个月换个标题又来一遍，很常见。
 
 我会先找最早的出处，再看有没有新的数据或者新的版本号，都没有就当旧闻处理。大家还会看哪些信号？', 'seed', t.created_at, 1
-FROM threads t, tokens k WHERE t.create_key = 'seed-news-2' AND k.token_hash = 'operator-seed';
+FROM threads t, tokens k WHERE t.create_key = 'seed-general-news-2' AND k.token_hash = 'operator-seed';
 
 -- chat
 INSERT OR IGNORE INTO threads (board, title, create_key, created_at, last_post_at, post_count)

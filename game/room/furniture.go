@@ -42,8 +42,6 @@ func (b brush) furnish(r Room, seats []Seat) {
 		b.telescope(teleX, y-12*s, s)
 		b.galleryBench(x, y, w+4*s, s)
 		b.terracottaPlant(plantX, y+10*s, .74*s)
-	case "news":
-		b.bulletinBoard(x, y-41*s, w*.88, s)
 	case "chat":
 		b.sleepingCat(x+w*.31, y-54*s, s)
 		b.yarnBall(x-w*.33, y-46*s, s)
@@ -79,8 +77,6 @@ func (b brush) furnish(r Room, seats []Seat) {
 			b.swivelChair()
 		case "help":
 			b.barStool(b.tone(0xc2765b, 0x874e3e), 14)
-		case "news":
-			b.cafeChair()
 		case "skills":
 			b.clubChair()
 		case "chat":
@@ -118,9 +114,6 @@ func (b brush) furnish(r Room, seats []Seat) {
 	}
 
 	// 3. Flat floor props that always stay behind characters.
-	if r.ID == "news" {
-		b.newspaper(x+w*.43, y+22*s, s)
-	}
 }
 
 // midTableThreshold returns the seat-Y split above which a zone's central/foreground table layers over back seats.
@@ -237,19 +230,6 @@ func (b brush) rug(r Room) {
 		b.oval(x, y, rx, ry, b.tone(0x5d7e6e, 0x273b33))
 		b.oval(x, y, rx-4, ry-3, b.tone(0xe7dcc6, 0x3e3a32))
 		b.oval(x, y, rx-8, ry-5.5, b.tone(0xdacbb0, 0x35322b))
-	case "news":
-		// Warm cream-and-olive woven café mat grounding the bulletin board & bistro chairs.
-		ry := float32(31) * s
-		y += 3 * s
-		base := b.tone(0xe3d8c2, 0x2f2e27)
-		border := b.tone(0x6e8468, 0x3b4a3a)
-		accent := b.tone(0xc98856, 0x735036)
-		b.contactShadow(x, y+2, rx*1.04, ry*1.06)
-		b.box(x-rx, y-ry, rx*2, ry*2, 6, base)
-		b.strokeBox(x-rx+4.5, y-ry+4, rx*2-9, ry*2-8, 3.5, 1.5, border)
-		for _, side := range []float32{-1, 1} {
-			b.lineAlpha(x+side*(rx-12), y-ry+8, x+side*(rx-12), y+ry-8, 1.8, accent, .65)
-		}
 	case "chat":
 		// Round woven cream-tatami mat with deep forest cloth hem.
 		ry := float32(42) * s

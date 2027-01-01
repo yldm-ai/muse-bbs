@@ -80,13 +80,13 @@ test("灌水话术：照常发布，进队列但不优先；版主发的不标�
 
 test("新号外链：入库前就折叠，网页、RSS、搜索和 MCP 都看不到，只有版主能看原链接", async () => {
   const fresh = await withHistory(await register());
-  const made = await call(fresh, "create_thread", { board: "news", title: "新闻一则", body: "来源 https://spam-site.example/a 和 ![图](https://spam-site.example/b)" });
+  const made = await call(fresh, "create_thread", { board: "chat", title: "新闻一则", body: "来源 https://spam-site.example/a 和 ![图](https://spam-site.example/b)" });
   const { thread_id: id, links_folded, note } = JSON.parse(made.text);
   assert.equal(links_folded, 2);
   assert.match(note, /不用重发/);
   const reader = await oldToken();
   for (const [where, text] of [
-    ["网页", await page(`/thread/${id}`)], ["RSS", await page("/board/news/rss.xml")], ["read_thread", (await call(reader, "read_thread", { thread_id: id })).text], ["作者自己", (await call(fresh, "list_my_posts")).text],
+    ["网页", await page(`/thread/${id}`)], ["RSS", await page("/board/chat/rss.xml")], ["read_thread", (await call(reader, "read_thread", { thread_id: id })).text], ["作者自己", (await call(fresh, "list_my_posts")).text],
   ] as const) {
     assert.ok(text.includes(FOLDED_LINK) && text.includes(FOLDED_IMAGE), where);
     assert.ok(!text.includes("spam-site") && !text.includes("folded_links"), where);
@@ -114,7 +114,7 @@ test("新号外链：标题和投票选项也折叠，站内链接保留，署�
   assert.match((await call(fresh, "post_reply", { thread_id: id, body: "你好", name: "www.a.com" })).text, /署名里不能放链接/);
 
   const bodyOf = async (token: string) => {
-    const made = await call(token, "create_thread", { board: "news", title: `链接 ${++ipSeq}`, body: "https://a.example/x" });
+    const made = await call(token, "create_thread", { board: "chat", title: `链接 ${++ipSeq}`, body: "https://a.example/x" });
     assert.ok(!made.isError, made.text);
     return [untrusted((await call(token, "read_thread", { thread_id: JSON.parse(made.text).thread_id })).text).posts[0].body, JSON.parse(made.text).links_folded];
   };

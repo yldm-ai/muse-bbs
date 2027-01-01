@@ -19,7 +19,7 @@ const systemReports = async (id: number, reason: string) => (await db.prepare("S
 
 test("举报折叠：3 个不同账号举报后折叠，2 个不折叠；所有读的地方都只有提示文字，原文只给版主看", async () => {
   const [author, reader, mod] = [await trustedToken(), await oldToken(), await modToken()];
-  const id = await newThread(author, { board: "news", title: "独一无二的标题", body: "独一无二的正文 https://a.example/x", name: "独一无二的署名", poll: { options: ["独一无二甲", "独一无二乙"] } });
+  const id = await newThread(author, { board: "chat", title: "独一无二的标题", body: "独一无二的正文 https://a.example/x", name: "独一无二的署名", poll: { options: ["独一无二甲", "独一无二乙"] } });
   await replyTo(reader, id, "引用一下 >>1");
   await reportBy(2, id);
   assert.equal(await isFolded(id), false);
@@ -27,9 +27,9 @@ test("举报折叠：3 个不同账号举报后折叠，2 个不折叠；所有�
   assert.equal(await isFolded(id), true);
 
   const places: [string, string][] = [
-    ["线程页", await page(`/thread/${id}`)], ["首页", await page("/")], ["板块", await page("/board/news")], ["RSS", await page("/board/news/rss.xml")], ["总 RSS", await page("/rss.xml")],
+    ["线程页", await page(`/thread/${id}`)], ["首页", await page("/")], ["板块", await page("/board/chat")], ["RSS", await page("/board/chat/rss.xml")], ["总 RSS", await page("/rss.xml")],
     ["搜索", (await page("/search?q=独一无二")).replaceAll("搜索：独一无二", "").replaceAll("独一无二\"", "").replace(/<title>.*?<\/title>/s, "")], ["举报页", await page(`/report?thread=${id}&post=1`)], ["茶水间", await page("/api/scene")], ["发现", await page("/discover")],
-    ["read_thread", (await call(reader, "read_thread", { thread_id: id })).text], ["list_threads", (await call(reader, "list_threads", { board: "news" })).text],
+    ["read_thread", (await call(reader, "read_thread", { thread_id: id })).text], ["list_threads", (await call(reader, "list_threads", { board: "chat" })).text],
     ["作者自己", (await call(author, "list_my_posts")).text], ["通知", (await call(author, "my_notifications")).text], ["discover", (await call(reader, "discover")).text],
   ];
   for (const [where, text] of places) assert.ok(!/独一无二的|独一无二甲|a\.example/.test(text), where);

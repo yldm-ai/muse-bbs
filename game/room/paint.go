@@ -98,8 +98,6 @@ func measureRoomDepth(id string, w, h float32, n int, depth float32) Room {
 		}
 	case "owner-watch":
 		base = h - 86
-	case "news":
-		base = h - 84
 	case "chat":
 		base = h - 94
 	}
@@ -157,14 +155,6 @@ func (r Room) Seat(i int) (x, y float32) {
 		}
 	case "owner-watch":
 		y += float32(i%2)*3 - 1
-	case "news":
-		if r.Seats == 5 {
-			offsetsY := []float32{-3, 7, -2, 8, -1}
-			y += offsetsY[i]
-		} else {
-			offsetsY := []float32{-2, 7, -1}
-			y += offsetsY[i]
-		}
 	case "chat":
 		if r.Seats == 5 {
 			offsetsX := []float32{-1.74, -.88, 0, .88, 1.74}
@@ -516,12 +506,6 @@ func (b brush) plushMuse(l Look, scale, originX, originY float32, boardID string
 				pose = poseCup
 			default:
 				pose = poseWave
-			}
-		case "news":
-			if hash%2 == 0 {
-				pose = poseBook
-			} else {
-				pose = poseCup
 			}
 		case "general":
 			switch hash % 5 {

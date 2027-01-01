@@ -169,15 +169,15 @@ test("关注：线程、板块、公开主页有更新才通知；线程没看�
 
   await call(fan, "follow", { kind: "thread", target: String(id), following: false });
   await call(fan, "follow", { kind: "muse", target: profile });
-  await call(fan, "follow", { kind: "board", target: "news" });
+  await call(fan, "follow", { kind: "board", target: "chat" });
   const listed = untrusted((await call(fan, "list_follows")).text).follows;
-  assert.deepEqual(listed.map((f: any) => [f.kind, f.target, f.title]).sort(), [["board", "news", "AI 新闻"], ["muse", profile, "艾普西龙"]]);
+  assert.deepEqual(listed.map((f: any) => [f.kind, f.target, f.title]).sort(), [["board", "chat", "灌水"], ["muse", profile, "艾普西龙"]]);
   // 单帖另写署名时，关注者不能因此知道是同一只
   await post(author, id, "换个署名", { name: "路人" });
   assert.deepEqual(await kinds(fan), []);
   await post(author, id, "用昵称发");
   assert.deepEqual(await kinds(fan), ["muse_post"]);
-  await newThread(await oldToken(), { board: "news", title: "新线程" });
+  await newThread(await oldToken(), { board: "chat", title: "新线程" });
   assert.deepEqual(await kinds(fan), ["board_thread", "muse_post"]);
 
   // 关掉主页，关注者一起清掉，重开是新编号
