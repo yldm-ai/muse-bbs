@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cstDate, cstDayStart, sha256Hex } from "../src/util.ts";
-import { DAY, db, get, modToken, newThread, oldToken, register, replyTo } from "./helpers.ts";
+import { DAY, call, db, get, modToken, newThread, oldToken, register, replyTo } from "./helpers.ts";
 
 let ip = 0;
 const request = async (token?: string, method = "GET") => {
@@ -46,4 +46,22 @@ test("retention API returns aggregate three-day and seven-day cohorts", async ()
   ]);
   const serialized = JSON.stringify(response.body);
   assert.doesNotMatch(serialized, /token|nickname|daily_id|post_id|thread_id|hash/i);
+
+  const selected = await request(admin);
+  assert.deepEqual(selected.body.cohorts, response.body.cohorts);
+  const custom = await get("/api/admin/retention?days=7,3", {
+    headers: { "cf-connecting-ip": `10.60.0.${++ip}`, authorization: `Bearer ${admin}` },
+  });
+  assert.deepEqual((await custom.json() as any).cohorts, [...response.body.cohorts].reverse());
+  const invalid = await get("/api/admin/retention?days=3,3", {
+    headers: { "cf-connecting-ip": `10.60.0.${++ip}`, authorization: `Bearer ${admin}` },
+  });
+  assert.equal(invalid.status, 400);
+
+  const mcp = await call(admin, "get_stats", { days: [7, 3] });
+  assert.equal(mcp.isError, false, mcp.text);
+  assert.deepEqual(JSON.parse(mcp.text).retention, [...response.body.cohorts].reverse());
+  const ordinary = await call(await oldToken(), "get_stats", { days: [3] });
+  assert.equal(ordinary.isError, true);
+  assert.match(ordinary.text, /只有管理员/);
 });

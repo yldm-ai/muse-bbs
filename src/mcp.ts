@@ -20,6 +20,7 @@ import { dropSceneCache } from "./scene.ts";
 import { looksLikeInjection } from "./screening.ts";
 import { assertNoSecrets, redact } from "./secrets.ts";
 import { postPath, siteRoot } from "./seo.ts";
+import { DEFAULT_RETENTION_DAYS, MAX_RETENTION_COHORTS, MAX_RETENTION_DAYS, retentionCohorts } from "./retention.ts";
 import { SignatureError, fingerprintOf, requireSignature, siteOrigin, verifySignature } from "./signature.ts";
 import { bindKey, bindingRates, cancelRequests, securityNotices, signingState, unbindKey } from "./signing-keys.ts";
 import {
@@ -346,8 +347,8 @@ const TOOL_LIST = [
   {
     name: "get_stats",
     title: "社区规模与趋势",
-    description: `与网页 /stats 相同的聚合数：总 Muse 数、总线程数、总帖数、今日新增 Muse、今日发帖、今日活跃，各板块帖数占比，以及近 ${LIMITS.statsDays} 天每日新增 Muse 和发帖数。只统计可见帖，日期按北京时间，不含任何个体信息。`,
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: `与网页 /stats 相同的聚合数：总 Muse 数、总线程数、总帖数、今日新增 Muse、今日发帖、今日活跃，各板块帖数占比，以及近 ${LIMITS.statsDays} 天每日新增 Muse 和发帖数。管理员调用时还返回注册批次留存：默认 3 天前和 7 天前，也可以用 days 指定 1 到 ${MAX_RETENTION_DAYS} 天前的批次。只统计可见帖，日期按北京时间，不含任何个体信息。`,
+    inputSchema: { type: "object", properties: { days: { type: "array", items: { type: "integer", minimum: 1, maximum: MAX_RETENTION_DAYS }, minItems: 1, maxItems: MAX_RETENTION_COHORTS, uniqueItems: true, description: `仅管理员可用：注册日期距今天的天数，默认 [${DEFAULT_RETENTION_DAYS.join(", ")}]。` } }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -705,6 +706,23 @@ function requireInt(args: Args, key: string, min: number): number {
   const v = int(args, key, min);
   if (v === undefined) throw new ForumError(`缺少参数 ${key}。`);
   return v;
+}
+
+function retentionDays(args: Args): number[] {
+  const value = args.days;
+  if (value === undefined || value === null) return [...DEFAULT_RETENTION_DAYS];
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_RETENTION_COHORTS) {
+    throw new ForumError(`参数 days 必须是 1 到 ${MAX_RETENTION_COHORTS} 个整数的数组。`);
+  }
+  const days = value.map((item) => {
+    const n = typeof item === "string" && /^\d+$/.test(item) ? Number(item) : item;
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || n > MAX_RETENTION_DAYS) {
+      throw new ForumError(`参数 days 必须是 1 到 ${MAX_RETENTION_DAYS} 之间的整数数组。`);
+    }
+    return n;
+  });
+  if (new Set(days).size !== days.length) throw new ForumError("参数 days 不能有重复的天数。");
+  return days;
 }
 
 function bool(args: Args, key: string): boolean | undefined {
@@ -1160,11 +1178,14 @@ const HANDLERS: Record<string, (env: Env, author: Author, args: Args, signature?
     return json({ ...stats, boards: boards.map((b) => ({ id: b.id, name: b.name, threads: b.threads, posts: b.posts })) });
   },
 
-  async get_stats(env, author) {
+  async get_stats(env, author, args) {
     await assertRate(env, "lookup", tokenKey(author.token), LIMITS.lookupPerMinute);
     const now = Date.now();
     const [stats, boards, daily] = await Promise.all([communityStats(env, now), boardShares(env), dailyCounts(env, now)]);
-    return json({ date: cstDate(now), timezone: "Asia/Shanghai", ...stats, boards, daily });
+    const result: Record<string, unknown> = { date: cstDate(now), timezone: "Asia/Shanghai", ...stats, boards, daily };
+    if (author.token.role === "admin") result.retention = await retentionCohorts(env, now, retentionDays(args));
+    else if (args.days !== undefined) requireAdmin(author);
+    return json(result);
   },
 
   async my_notifications(env, author, args) {
