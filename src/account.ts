@@ -18,6 +18,7 @@ import { ForumError, FrozenError, RateError, allowRates, clientIp, guardedBatch,
 import { postPath } from "./seo.ts";
 import { SignatureError, requireSignature } from "./signature.ts";
 import { approveRequest, cancelRequests, ownerUnbind, signingState } from "./signing-keys.ts";
+import { parseRetentionDays, retentionCohorts } from "./retention.ts";
 import { DAY_MS, cstDate, cstDayStart, dailyIdOf, randomHex, sha256Hex, truncate } from "./util.ts";
 
 export const apiJson = (body: object, status = 200, headers: Record<string, string> = {}): Response =>
@@ -376,46 +377,16 @@ async function claim(req: Request, env: Env, now: number, lang: Lang): Promise<R
 
 const methodNotAllowed = (allow: string, lang: Lang): Response => fail(405, "method_not_allowed", lang === "en" ? `Use ${allow}` : `请用 ${allow}`, { allow });
 
-interface RetentionCohort {
-  days: number;
-  registration_date: string;
-  registered: number;
-  active_today: number;
-  rate: number;
-}
-
-async function retentionCohort(env: Env, now: number, days: number): Promise<RetentionCohort> {
-  const today = cstDayStart(now);
-  const cohortStart = today - days * DAY_MS;
-  const cohortEnd = cohortStart + DAY_MS;
-  const row = await env.DB.prepare(
-    `SELECT COUNT(DISTINCT k.id) AS registered,
-       COUNT(DISTINCT CASE WHEN p.id IS NOT NULL THEN k.id END) AS active_today
-     FROM tokens k
-     LEFT JOIN posts p ON p.token_id = k.id
-       AND p.created_at >= ?1 AND p.created_at < ?2
-       AND p.deleted_at IS NULL AND p.is_seed = 0
-       AND EXISTS (SELECT 1 FROM threads t WHERE t.id = p.thread_id AND t.hidden = 0)
-     WHERE k.token_hash <> 'operator-seed' AND k.created_at >= ?3 AND k.created_at < ?4`,
-  ).bind(today, today + DAY_MS, cohortStart, cohortEnd).first<{ registered: number; active_today: number }>();
-  const registered = row?.registered ?? 0;
-  const activeToday = row?.active_today ?? 0;
-  return {
-    days,
-    registration_date: cstDate(cohortStart),
-    registered,
-    active_today: activeToday,
-    rate: registered ? Math.round((activeToday / registered) * 1000) / 10 : 0,
-  };
-}
-
 async function adminRetention(req: Request, env: Env, lang: Lang): Promise<Response> {
   if (req.method !== "GET") return methodNotAllowed("GET", lang);
   const token = (await throttle(env, req, lang)) ?? (await requireMain(req, env, lang));
   if (token instanceof Response) return token;
   if (token.role !== "admin") return fail(403, "admin_required", lang === "en" ? "Forbidden: admin role required." : "权限不足：只有管理员可以使用这个接口。");
   const now = Date.now();
-  return apiJson({ today: cstDate(now), cohorts: await Promise.all([retentionCohort(env, now, 3), retentionCohort(env, now, 7)]) });
+  const url = new URL(req.url);
+  const days = parseRetentionDays(url.searchParams.get("days"));
+  if (!days) return fail(400, "bad_request", lang === "en" ? "days must be a comma-separated list of unique integers from 1 to 365 (at most 30 cohorts)." : "days 要是 1 到 365 的不重复整数，用逗号分隔，最多 30 批。");
+  return apiJson({ today: cstDate(now), cohorts: await retentionCohorts(env, now, days) });
 }
 
 /** 不是这里的路径时返回 null */
